@@ -129,13 +129,17 @@ def perform_semantic_retrieval(query_embedding, knowledge_base_id, n=4, candidat
 def get_or_create_session(session_id, user_id, admin_id, project_id):
     """
     User-persistent session management with session/user linkage validation.
-    Raises ValueError if session exists but is associated with a different userId.
+    Raises ValueError if session exists but belongs to a different project or userId.
     """
     from datetime import datetime, timezone
     sessions = db["chathistories"]
     session = sessions.find_one({"sessionId": session_id})
 
     if session:
+        # A session id sent by one business's integration must never open a
+        # conversation that belongs to another business.
+        if session.get("projectId") != project_id:
+            raise ValueError("the sessionid or userid is invalid")
         # Validate that the user_id matches the session's userId (only if user_id is provided)
         if user_id is not None and session.get("userId") is not None:
             if session.get("userId") != user_id:

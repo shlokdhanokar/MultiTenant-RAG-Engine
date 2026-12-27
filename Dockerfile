@@ -16,7 +16,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # so the image cannot pick up local .env files or scratch scripts — but that
 # means a new module has to be added here, or the image fails at import.
 COPY server.py demo_api.py database.py config.py token_logger.py \
-     seed_registry.py llm_client.py logging_config.py rate_limit.py ./
+     seed_registry.py llm_client.py logging_config.py rate_limit.py \
+     whatsapp.py handoffs.py documents.py plan_limits.py project_settings.py ./
 COPY phase1_upload/ ./phase1_upload/
 COPY phase2_retrieval/ ./phase2_retrieval/
 COPY phase3_formatting/ ./phase3_formatting/

@@ -5,9 +5,11 @@ import uuid
 import secrets
 import hashlib
 import hmac
+import mimetypes
 from datetime import datetime, timezone
 from functools import wraps
 from flask import Flask, request, jsonify, abort, Response
+from werkzeug.exceptions import HTTPException
 import logging
 
 logger = logging.getLogger(__name__)
@@ -147,6 +149,17 @@ limiter.init_app(app)
 # ===== GLOBAL REQUEST LOGGING =====
 from database import log_api_call
 
+_SECRET_FIELDS = {"accesstoken", "apikey", "api_key", "access_token", "refresh_token", "client_secret", "code"}
+
+def redact_secrets(value):
+    """Copy of a payload with credentials masked, so none are written to api_logs."""
+    if isinstance(value, dict):
+        return {k: "***" if str(k).lower() in _SECRET_FIELDS else redact_secrets(v)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_secrets(v) for v in value]
+    return value
+
 @app.before_request
 def start_timer():
     request.start_time = time.time()
@@ -159,9 +172,10 @@ def log_incoming_request(response):
     duration_ms = (time.time() - getattr(request, 'start_time', time.time())) * 1000
 
     payload = None
-    if request.is_json:
+    # Customers' WhatsApp messages belong in their chat history, not in the logs.
+    if request.is_json and not request.path.startswith("/webhooks/"):
         try:
-            payload = request.get_json(silent=True)
+            payload = redact_secrets(request.get_json(silent=True))
         except Exception:
             pass
 
@@ -186,6 +200,10 @@ import requests
 
 _original_request = requests.Session.request
 
+def _outgoing_payload(url, payload):
+    # WhatsApp sends carry the customer's number and conversation.
+    return None if "graph.facebook.com" in url else redact_secrets(payload)
+
 def logged_request(self, method, url, **kwargs):
     start_time = time.time()
     try:
@@ -193,10 +211,6 @@ def logged_request(self, method, url, **kwargs):
         duration_ms = (time.time() - start_time) * 1000
         
         payload = kwargs.get('json') or kwargs.get('data')
-        if isinstance(payload, dict):
-            # Mask sensitive tokens if needed
-            pass
-            
         from flask import has_request_context
         
         log_data = {
@@ -205,7 +219,7 @@ def logged_request(self, method, url, **kwargs):
             "method": method.upper(),
             "response_status": response.status_code,
             "duration_ms": round(duration_ms, 2),
-            "request_payload": payload,
+            "request_payload": _outgoing_payload(url, payload),
             # For outgoing, projectId is harder to extract globally, but we capture the raw call
             "projectId": getattr(request, 'project_id', None) if has_request_context() else None
         }
@@ -221,7 +235,7 @@ def logged_request(self, method, url, **kwargs):
             "method": method.upper(),
             "response_status": 0,
             "duration_ms": round(duration_ms, 2),
-            "request_payload": payload,
+            "request_payload": _outgoing_payload(url, payload),
             "error": str(e),
             "projectId": getattr(request, 'project_id', None) if has_request_context() else None
         }
@@ -345,7 +359,12 @@ def upload_document(admin, project_id):
     """
     Ingests a document into this project's knowledge base.
     Supported: PDF, DOCX, PPTX, XLSX, and images (OCR).
+
+    A file with the same name as an existing document replaces it. To replace a
+    document that had a different name, send its documentId as the form field
+    `replaces`.
     """
+    from documents import delete_document, find_document_ids, list_documents
     from phase1_upload.ingest import analyze_document, get_extension, UnsupportedFileTypeError, SUPPORTED_EXTENSIONS
 
     if 'file' not in request.files:
@@ -357,6 +376,13 @@ def upload_document(admin, project_id):
     ext = get_extension(file.filename)
     if ext not in SUPPORTED_EXTENSIONS:
         abort(415, description=f"Unsupported file type '.{ext}'. Supported: {', '.join(sorted(SUPPORTED_EXTENSIONS))}")
+
+    replaced_ids = set(find_document_ids(project_id, file.filename))
+    replaces = request.form.get('replaces')
+    if replaces:
+        if replaces not in {d["documentId"] for d in list_documents(project_id)}:
+            abort(404, description='The document to replace was not found in this project')
+        replaced_ids.add(replaces)
 
     file_bytes = file.read()
     admin_id = admin["adminId"]
@@ -399,12 +425,12 @@ def upload_document(admin, project_id):
     chunks = map_images_to_chunks(chunks, uploaded_images)
 
     # Detect language from the first chunk or all chunks
-    from phase2_retrieval.rag_logic import detect_query_language
+    from phase2_retrieval.language import detect_document_language
     kb_language = "English"
     if chunks:
         # Sample text from first few chunks
         sample_text = " ".join([c["text"] for c in chunks[:3]])
-        kb_language = detect_query_language(sample_text)
+        kb_language = detect_document_language(sample_text)
         logger.info(f"  [LANG] Detected document language: {kb_language}")
 
     # ---- Step 7: format_mongodb_documents() (generates embeddings + attaches image IDs) ----
@@ -419,7 +445,13 @@ def upload_document(admin, project_id):
     # ---- Step 8: bulk_insert_chunks() ----
     inserted_count = bulk_insert_chunks(chunk_docs)
 
+    # Only after the new version is stored: a failed upload must leave the old
+    # document answering, not an empty knowledge base.
+    for old_id in replaced_ids:
+        delete_document(project_id, old_id)
+
     return jsonify({
+        "documents_replaced": len(replaced_ids),
         "chunks_created": inserted_count,
         "images_extracted": len(uploaded_images),
         "message": "Document processed and chunked successfully",
@@ -428,6 +460,25 @@ def upload_document(admin, project_id):
         "raw_fileid": str(raw_file_id),
         "total_pages": layout["total_pages"]
     }), 201
+
+
+@app.route('/upload/documents', methods=['GET'])
+@project_key_required
+def get_documents(admin, project_id):
+    """Lists the documents this project answers from."""
+    from documents import list_documents
+    return jsonify({"projectId": project_id, "documents": list_documents(project_id)})
+
+
+@app.route('/upload/documents/<document_id>', methods=['DELETE'])
+@project_key_required
+def remove_document(admin, project_id, document_id):
+    """Deletes one document; its content stops being used immediately."""
+    from documents import delete_document
+    deleted = delete_document(project_id, document_id)
+    if not deleted:
+        abort(404, description="Document not found in this project")
+    return jsonify({"message": "Document deleted", "chunks_deleted": deleted})
 
 
 def generate_image_url(base_url, image_id):
@@ -500,7 +551,9 @@ def serve_image_endpoint(image_id):
         abort(403, description="Invalid or expired image link")
     try:
         file_obj = fs.get(bson.ObjectId(image_id))
-        return Response(file_obj.read(), mimetype='image/jpeg')
+        # WhatsApp refuses an image whose type does not match its content.
+        mimetype = mimetypes.guess_type(file_obj.filename or "")[0] or 'image/jpeg'
+        return Response(file_obj.read(), mimetype=mimetype)
     except Exception as e:
         abort(404, description=f"Image not found: {e}")
 
@@ -515,6 +568,14 @@ def register_admin():
     import secrets
     import hashlib
     from datetime import datetime, timezone
+    # Registration is open unless a token is configured. Set one in production:
+    # every registered admin can spend this server's Gemini quota.
+    registration_token = os.getenv("ADMIN_REGISTRATION_TOKEN")
+    if registration_token and not hmac.compare_digest(
+        registration_token.encode(), request.headers.get("X-Registration-Token", "").encode()
+    ):
+        abort(403, description="Registration is restricted")
+
     data = request.json or {}
     
     # Compulsory requirements
@@ -587,6 +648,12 @@ def create_project(admin_doc):
         if not data or field not in data:
             abort(400, description=f"Missing compulsory field: {field}")
 
+    from project_settings import parse_settings
+    try:
+        settings = parse_settings(data)
+    except ValueError as e:
+        abort(400, description=str(e))
+
     project_id = str(uuid.uuid4())
     
     # Generate a unique X-API-Key for this project
@@ -604,6 +671,7 @@ def create_project(admin_doc):
         "buttons": data['buttons'],
         "templates": data.get('templates', []), # Store pre-approved templates
         "tokenLimit": data.get('tokenLimit', None),
+        **settings,
         "createdAt": datetime.now(timezone.utc),
         "updatedAt": datetime.now(timezone.utc),
     }
@@ -620,6 +688,61 @@ def create_project(admin_doc):
         "projectId": project_id, 
         "message": "Project created successfully"
     }), 201
+
+
+def _owned_project(admin_doc, project_id):
+    """The project if this admin owns it, else 404 (without saying it exists)."""
+    project = db["adminprojects"].find_one(
+        {"projectId": project_id, "adminId": admin_doc["adminId"]}
+    )
+    if not project:
+        abort(404, description="Project not found")
+    return project
+
+
+@app.route('/admin/project/<project_id>', methods=['GET', 'PATCH'])
+@admin_key_required
+def project_settings(admin_doc, project_id):
+    """
+    Reads or changes a project: status, trialDays, replyLimit, whatsapp,
+    staffAlert, and the assistant's name, instruction and guardrails.
+    """
+    from plan_limits import replies_used
+    from project_settings import parse_settings, public_view
+
+    project = _owned_project(admin_doc, project_id)
+    if request.method == 'PATCH':
+        try:
+            changes = parse_settings(request.json or {}, project_id)
+        except ValueError as e:
+            abort(400, description=str(e))
+        if not changes:
+            abort(400, description="No known settings in the request")
+        changes["updatedAt"] = datetime.now(timezone.utc)
+        db["adminprojects"].update_one({"projectId": project_id}, {"$set": changes})
+        project = _owned_project(admin_doc, project_id)
+    return jsonify({"project": public_view(project), "repliesThisMonth": replies_used(project_id)})
+
+
+@app.route('/admin/project/<project_id>/handoffs', methods=['GET'])
+@admin_key_required
+def project_handoffs(admin_doc, project_id):
+    """Questions passed to staff. ?status=closed shows the handled ones."""
+    from handoffs import list_handoffs
+    _owned_project(admin_doc, project_id)
+    return jsonify({"handoffs": list_handoffs(project_id, request.args.get("status", "open"))})
+
+
+@app.route('/admin/project/<project_id>/handoffs/<handoff_id>/close', methods=['POST'])
+@admin_key_required
+def close_project_handoff(admin_doc, project_id, handoff_id):
+    from handoffs import close_handoff
+    _owned_project(admin_doc, project_id)
+    if not close_handoff(project_id, handoff_id):
+        abort(404, description="Handoff not found")
+    return jsonify({"status": "closed"})
+
+
 @app.route('/admin/projects/<admin_id>', methods=['GET'])
 @admin_key_required
 def list_projects(admin_doc, admin_id):
@@ -631,10 +754,8 @@ def list_projects(admin_doc, admin_id):
     if admin_doc["adminId"] != admin_id:
         abort(403, description="This Master Key does not grant access to the requested admin_id")
 
-    projects = list(db["adminprojects"].find(
-        {"adminId": admin_id},
-        {"_id": 0, "embedding": 0}  # Exclude internal MongoDB fields
-    ))
+    from project_settings import public_view
+    projects = [public_view(p) for p in db["adminprojects"].find({"adminId": admin_id})]
 
     return jsonify({"adminId": admin_id, "projects": projects})
 
@@ -652,79 +773,30 @@ def admin_usage(admin_doc):
     return jsonify({"adminId": admin_doc["adminId"], "usage": summary})
 
 
-def _detect_user_language(query):
-    """
-    Deterministic language detection. Returns 'hindi', 'hinglish', or 'english'.
-    No LLM call — uses character analysis + a word-level Hinglish dictionary.
-    """
-    query_lower = query.strip().lower()
-
-    # 1. Non-ASCII characters → Hindi script (Devanagari, Arabic, etc.)
-    if any(ord(c) > 127 for c in query_lower):
-        return "hindi"
-
-    # 2. Known Hinglish words (Hindi words romanized in Latin script).
-    #    These words are unambiguously NOT English.
-    HINGLISH_WORDS = {
-        # Pronouns / particles
-        'mujhe', 'muje', 'mereko', 'mere', 'mera', 'meri', 'tumhara', 'tumhari',
-        'apna', 'apni', 'apne', 'uska', 'uski', 'unka', 'unki',
-        # Verbs
-        'chahiye', 'chahie', 'chaiye', 'karo', 'karna', 'karein', 'kardo',
-        'batao', 'bata', 'dikhao', 'dikha', 'dekho', 'dekhna', 'dedo',
-        'bolo', 'bolna', 'suno', 'sunao', 'jao', 'jana', 'aao', 'aana',
-        'lao', 'lelo', 'daal', 'daalo', 'hatao', 'nikalo', 'rakho',
-        'bhejo', 'mangao', 'lagao', 'chalo', 'ruko', 'btao',
-        # Question words
-        'kya', 'kaise', 'kab', 'kahan', 'kyun', 'kaun', 'kitna', 'kitne', 'kidhar',
-        # Common words
-        'hai', 'hain', 'tha', 'thi', 'hoga', 'hogi', 'nahi', 'nhi', 'nahin',
-        'haan', 'haa', 'ji', 'bas', 'mat', 'naa', 'bilkul', 'zaroor', 'zarur',
-        'acha', 'accha', 'achha', 'theek', 'thik', 'sahi',
-        'bohot', 'bahut', 'bahot', 'zyada', 'kam', 'thoda', 'thodi',
-        'lekin', 'magar', 'isliye', 'kyunki', 'toh', 'phir', 'abhi', 'aaj', 'kal',
-        'pehle', 'baad', 'wala', 'wali', 'wale',
-        'bhai', 'yaar', 'dost',
-        # Shopping context
-        'narangi', 'seb', 'sabzi', 'sabji', 'doodh', 'chawal', 'atta', 'dal',
-        'daal', 'paneer', 'tamatar', 'pyaaz', 'aloo', 'mirch', 'nimbu',
-        # Polite / greetings
-        'kripya', 'dhanyavad', 'shukriya', 'namaste', 'pranam',
-        # Numbers (Hindi)
-        'ek', 'teen', 'chaar', 'paanch', 'chhah', 'saat', 'aath', 'nau', 'das',
-    }
-
-    query_words = set(query_lower.split())
-    if query_words & HINGLISH_WORDS:
-        return "hinglish"
-
-    # 3. Default: English
-    return "english"
-
-
 def translate_action_response(text, query):
     """
     Translates an action response to match the user's language.
     Uses deterministic detection first — only calls the LLM if translation is needed.
     """
-    lang = _detect_user_language(query)
+    from phase2_retrieval.language import detect_message_language
+    lang = detect_message_language(query)
     logger.info(f"  [TRANSLATE] Detected language: {lang} for query: '{query[:50]}'")
 
     # English queries → return text as-is, no LLM call needed
-    if lang == "english":
+    if lang == "English":
         return text
 
-    # Hindi or Hinglish → translate via LLM
+    # Anything else → translate via LLM
     from llm_client import generate_text
 
-    if lang == "hinglish":
+    if lang == "Hinglish":
         instruction = (
             "Translate SOURCE_TEXT into casual Hinglish (Hindi words written in English/Latin letters). "
             "NEVER use Devanagari script. Keep product names, prices, and emojis unchanged."
         )
-    else:  # hindi
+    else:
         instruction = (
-            "Translate SOURCE_TEXT into Hindi (Devanagari script). "
+            f"Translate SOURCE_TEXT into {lang}, in its own script. "
             "Keep product names, prices, and emojis unchanged."
         )
 
@@ -746,29 +818,48 @@ def translate_action_response(text, query):
 
 def core_chat_logic(data, admin, project_id):
     """
-    Shared core logic for both /chat/v2 and /chat/v3.
+    Answers one message for /chat/v2, /chat/v3 and the WhatsApp webhook.
+
+    Checks the project's plan first and raises PlanBlocked if it may not reply.
+    Returns a dict: text, image_ids, answered (False when staff should follow
+    up), failed (an AI outage, not a missing answer), project, session_id,
+    is_expired, wp_payload.
     """
+    from database import get_project_config
+    from plan_limits import release_reply, reserve_reply
+
+    project_config = get_project_config(project_id)
+    if not project_config:
+        abort(404, description="Project not found.")
+
+    reservation = reserve_reply(project_config)
+    try:
+        result = _answer_message(data, admin, project_id, project_config)
+    except Exception:
+        release_reply(reservation)
+        raise
+    if result["failed"]:
+        release_reply(reservation)
+    return result
+
+
+def _answer_message(data, admin, project_id, project_config):
     query = data['query']
     phone = data.get('phone')
     raw_user_id = data.get('user_id') or phone
     client_session_id = data.get('session_id')
     admin_id = admin["adminId"]
 
-    # Validate admin exists
-    from database import get_project_config, get_or_create_session, get_chat_history, save_chat_message
+    from database import get_or_create_session, get_chat_history, save_chat_message
     from database import generate_user_uuid
-
-    # Fetch project config
-    project_config = get_project_config(project_id)
-    if not project_config:
-        abort(404, description="Project not found.")
 
     kb_id = project_id
 
     # ===== SECURE SESSION ALLOCATION =====
     # We maintain a common session ID throughout (created at first query step).
     # If client_session_id is provided, we continue to use it.
-    # Otherwise, we generate a deterministic UUID if a phone number is provided,
+    # Otherwise, we generate a deterministic UUID if a phone number is provided
+    # (scoped to the project: the same person may message several businesses),
     # or a random UUID if completely anonymous.
     if client_session_id:
         session_id = client_session_id
@@ -776,7 +867,7 @@ def core_chat_logic(data, admin, project_id):
         import uuid
         if phone:
             NAMESPACE_PHONE = uuid.UUID('12345678-1234-5678-1234-567812345678')
-            generated_uuid = uuid.uuid5(NAMESPACE_PHONE, str(phone).strip().lower())
+            generated_uuid = uuid.uuid5(NAMESPACE_PHONE, f"{project_id}:{str(phone).strip().lower()}")
             session_id = f"sess_{generated_uuid}"
         else:
             session_id = f"sess_{uuid.uuid4()}"
@@ -790,7 +881,7 @@ def core_chat_logic(data, admin, project_id):
     else:
         user_id = None
 
-    logger.info(f"  [SESSION] Phone: {phone} -> sessionId: {session_id}, userId: {user_id}")
+    logger.info(f"  [SESSION] sessionId: {session_id}, userId: {user_id}")
 
     # Create or find the session
     session_obj = get_or_create_session(session_id, user_id, admin_id, project_id)
@@ -822,6 +913,13 @@ def core_chat_logic(data, admin, project_id):
     # Fetch history
     chat_history = get_chat_history(session_id)
 
+    def result(text, image_ids=(), answered=True, failed=False, wp_payload=None):
+        return {
+            "text": text, "image_ids": list(image_ids), "answered": answered,
+            "failed": failed, "project": project_config, "session_id": session_id,
+            "is_expired": is_expired, "wp_payload": wp_payload,
+        }
+
     # ===== PHASE 4: INTENT ROUTING (Action vs RAG) =====
     from phase4_integrations.intent_router import route_intent
     from phase4_integrations.executor import execute_action, format_action_result
@@ -839,8 +937,6 @@ def core_chat_logic(data, admin, project_id):
         ai_text = format_action_result(result)
         wp_payload = None
 
-        tenant_config = project_config
-
         ai_text = translate_action_response(ai_text, query)
         if wp_payload and isinstance(wp_payload, dict) and "media" in wp_payload and "body" in wp_payload["media"]:
             wp_payload["media"]["body"] = translate_action_response(wp_payload["media"]["body"], query)
@@ -849,35 +945,14 @@ def core_chat_logic(data, admin, project_id):
         save_chat_message(session_id, "user", query)
         save_chat_message(session_id, "ai", ai_text)
 
-        base_url = request.host_url.rstrip('/')
-        return ai_text, [], tenant_config, base_url, session_id, is_expired, project_id, wp_payload
+        return result(ai_text, wp_payload=wp_payload)
 
     # ===== STANDARD RAG FLOW =====
 
-    # 1. Detect/Translate
-    from phase2_retrieval.rag_logic import detect_query_language
+    # 1. Turn the message into a search query in the documents' language
+    from phase2_retrieval.rag_logic import build_search_query
     from database import get_knowledge_base_language
-    detected_lang = detect_query_language(query)
-    kb_language = get_knowledge_base_language(kb_id)
-    
-    search_query = query
-    if detected_lang != kb_language:
-        from llm_client import generate_text
-        try:
-            translate_resp, _usage = generate_text(
-                system_instruction=f"Translate the following text to {kb_language}. Return ONLY the translation.",
-                contents=query,
-                temperature=0.0,
-                max_output_tokens=1000,
-                operation="Query Translation",
-            )
-            translated = (translate_resp.text or "").strip()
-            if translated:
-                search_query = translated
-        except Exception as e:
-            # Translation is an optimization, not a requirement — fall back to
-            # the original query rather than failing the whole request.
-            logger.error(f"  [RAG] Query translation failed, using original query: {e}")
+    search_query = build_search_query(query, get_knowledge_base_language(kb_id), chat_history)
 
     # 2. Retrieval (tenant-scoped vector search, then hybrid re-rank)
     from phase2_retrieval.rag_logic import generate_query_embedding, EmbeddingGenerationError, rerank_chunks
@@ -886,33 +961,46 @@ def core_chat_logic(data, admin, project_id):
         query_embedding = generate_query_embedding(search_query)
     except EmbeddingGenerationError as e:
         logger.error(f"  [RETRIEVAL] Embedding generation failed: {e}")
-        return "I'm having trouble reaching the AI service right now — please try again in a moment.", [], project_config, "", session_id, is_expired, project_id, None
+        return result("I'm having trouble reaching the AI service right now — please try again in a moment.",
+                      answered=False, failed=True)
 
     candidates = perform_semantic_retrieval(query_embedding, kb_id, n=4)
     chunks = rerank_chunks(search_query, candidates, n=4)
 
     if not chunks:
-        return "I'm sorry, I couldn't find any information.", [], project_config, "", session_id, is_expired, project_id, None
+        return result("I'm sorry, I couldn't find any information.", answered=False)
 
     # 3. Generation
     from phase2_retrieval.rag_logic import generate_rag_response
-    ai_text, tenant_config, token_info = generate_rag_response(query, chunks, project_config, chat_history)
+    ai_text, _config, token_info = generate_rag_response(query, chunks, project_config, chat_history)
+
+    # 4. Image parsing. The model copies ids out of the prompt, so keep only
+    # ones that really belong to the retrieved chunks.
+    import re
+    allowed_ids = {i for c in chunks for i in c.get("associated_image_ids", [])}
+    selected_image_ids = []
+    for ids in re.findall(r'\[IMAGE:\s*([^\]]+)\]', ai_text):
+        for image_id in (i.strip() for i in ids.split(',')):
+            if image_id in allowed_ids and image_id not in selected_image_ids:
+                selected_image_ids.append(image_id)
+    ai_text = re.sub(r'\s*\[IMAGE:[^\]]*\]', '', ai_text).strip()
 
     # Save Turn
     save_chat_message(session_id, "user", query)
     save_chat_message(session_id, "ai", ai_text, token_info)
 
-    # 4. Image Parsing
-    import re
-    selected_image_ids = []
-    image_match = re.search(r'\[IMAGE:\s*([^\]]+)\]', ai_text)
-    if image_match:
-        ids_str = image_match.group(1)
-        selected_image_ids = [i.strip() for i in ids_str.split(',') if i.strip()]
-        ai_text = ai_text.replace(image_match.group(0), "").strip()
+    return result(ai_text, selected_image_ids, answered=token_info["answered"])
 
-    base_url = request.host_url.rstrip('/')
-    return ai_text, selected_image_ids, tenant_config, base_url, session_id, is_expired, project_id, None
+
+_PLAN_MESSAGES = {
+    "inactive": "This project is inactive",
+    "trial_ended": "This project's trial has ended",
+    "limit_reached": "This project has used its monthly replies",
+}
+
+
+def _plan_blocked_response(blocked):
+    return jsonify({"error": _PLAN_MESSAGES[blocked.reason], "reason": blocked.reason}), 403
 
 
 @app.route('/chat/v2', methods=['POST'])
@@ -920,17 +1008,24 @@ def core_chat_logic(data, admin, project_id):
 @limiter.limit("30 per minute", key_func=lambda: getattr(request, "project_id", None) or client_key())
 def chat_v2(admin, project_id):
     """Phase 2: Standard Reply Array output."""
+    from plan_limits import PlanBlocked
     try:
         data = request.json
         if not data or 'query' not in data:
             abort(400, description="Missing compulsory fields (query).")
 
-        ai_text, selected_image_ids, tenant_config, base_url, session_id, is_expired, project_id, _wp = core_chat_logic(data, admin, project_id)
+        result = core_chat_logic(data, admin, project_id)
 
         # Return Phase 2 Format
-        payload = format_whatsapp_payload(ai_text, selected_image_ids, tenant_config, base_url)
-        payload["session_id"] = session_id
+        base_url = request.host_url.rstrip('/')
+        payload = format_whatsapp_payload(result["text"], result["image_ids"], result["project"], base_url)
+        payload["session_id"] = result["session_id"]
+        payload["answered"] = result["answered"]
         return jsonify(payload)
+    except PlanBlocked as blocked:
+        return _plan_blocked_response(blocked)
+    except HTTPException:
+        raise
     except ValueError as ve:
         if "the sessionid or userid is invalid" in str(ve):
             return jsonify({"error": "the sessionid or userid is invalid"}), 400
@@ -944,12 +1039,15 @@ def chat_v2(admin, project_id):
 @limiter.limit("30 per minute", key_func=lambda: getattr(request, "project_id", None) or client_key())
 def chat_v3(admin, project_id):
     """Phase 3: Agentic Session Message output."""
+    from plan_limits import PlanBlocked
     try:
         data = request.json
         if not data or 'query' not in data:
             abort(400, description="Missing compulsory fields (query).")
 
-        ai_text, selected_image_ids, tenant_config, base_url, session_id, is_expired, project_id, wp_payload = core_chat_logic(data, admin, project_id)
+        result = core_chat_logic(data, admin, project_id)
+        session_id, wp_payload = result["session_id"], result["wp_payload"]
+        base_url = request.host_url.rstrip('/')
 
         # If an integration returned a pre-built WhatsApp payload, use it directly
         if wp_payload is not None:
@@ -970,8 +1068,8 @@ def chat_v3(admin, project_id):
             return jsonify(agentic_payload)
 
         # Prepare info for formatter
-        image_urls = [generate_image_url(base_url, img_id) for img_id in selected_image_ids]
-        buttons = tenant_config.get("buttons", [])
+        image_urls = [generate_image_url(base_url, img_id) for img_id in result["image_ids"]]
+        buttons = result["project"].get("buttons", [])
         user_info = {"name": data.get("user_name", "User"), "phone": data.get("user_id", "")}
         tag_ids = data.get("tag_ids", [])
 
@@ -981,18 +1079,23 @@ def chat_v3(admin, project_id):
 
         from phase3_formatting.message_formatter import format_rag_to_session_message
         agentic_payload, _ = format_rag_to_session_message(
-            rag_text=ai_text,
+            rag_text=result["text"],
             image_urls=image_urls,
             buttons=buttons,
             user_info=user_info,
             query=data["query"],
             tag_ids=tag_ids,
-            is_expired=is_expired,
+            is_expired=result["is_expired"],
             templates=templates
         )
 
         agentic_payload["session_id"] = session_id
+        agentic_payload["answered"] = result["answered"]
         return jsonify(agentic_payload)
+    except PlanBlocked as blocked:
+        return _plan_blocked_response(blocked)
+    except HTTPException:
+        raise
     except ValueError as ve:
         if "the sessionid or userid is invalid" in str(ve):
             return jsonify({"error": "the sessionid or userid is invalid"}), 400
@@ -1025,6 +1128,7 @@ def connect_apikey(admin_doc):
     data = request.json
     if not data or 'serviceId' not in data or 'projectId' not in data or 'apiKey' not in data:
         abort(400, description="Missing fields: serviceId, projectId, apiKey")
+    _owned_project(admin_doc, data["projectId"])
 
     allowed = admin_doc.get("allowedIntegrations", None)
     if allowed is not None and data["serviceId"] not in allowed:
@@ -1051,6 +1155,7 @@ def oauth_initiate(admin_doc):
     data = request.json
     if not data or 'serviceId' not in data or 'projectId' not in data:
         abort(400, description="Missing fields: serviceId, projectId")
+    _owned_project(admin_doc, data["projectId"])
 
     allowed = admin_doc.get("allowedIntegrations", None)
     if allowed is not None and data["serviceId"] not in allowed:
@@ -1125,6 +1230,10 @@ def disconnect_integration(admin_doc):
 # at definition time.
 from demo_api import demo_bp
 app.register_blueprint(demo_bp)
+
+# ===== WHATSAPP =====
+from whatsapp import whatsapp_bp
+app.register_blueprint(whatsapp_bp)
 
 
 if __name__ == "__main__":

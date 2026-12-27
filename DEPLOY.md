@@ -168,6 +168,13 @@ Points worth knowing before you copy it:
 
 ---
 
+## WhatsApp
+
+Connecting a client's number, trials and staff alerts are covered in
+[WHATSAPP_SETUP.md](WHATSAPP_SETUP.md).
+
+---
+
 ## Free-tier behaviour worth knowing
 
 **Render** stops the instance after ~15 minutes idle. The next visitor waits for

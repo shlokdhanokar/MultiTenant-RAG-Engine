@@ -285,8 +285,9 @@ def demo_chat():
     UI needs to explain it: citations, the full candidate ranking, per-stage
     latency, and token/cost accounting.
     """
+    from database import get_knowledge_base_language
     from phase2_retrieval.rag_logic import (
-        generate_rag_response, EmbeddingGenerationError, GenerationError,
+        build_search_query, generate_rag_response, EmbeddingGenerationError, GenerationError,
     )
 
     data = request.json or {}
@@ -302,7 +303,8 @@ def demo_chat():
 
     overall = time.perf_counter()
     try:
-        chunks, _emb, timings, trace, vector_order = _retrieve_with_trace(query, project_id)
+        search_query = build_search_query(query, get_knowledge_base_language(project_id))
+        chunks, _emb, timings, trace, vector_order = _retrieve_with_trace(search_query, project_id)
     except EmbeddingGenerationError as e:
         abort(502, description=f"Embedding service unavailable: {e}")
 
@@ -345,7 +347,7 @@ def demo_chat():
         for c in chunks
     ]
 
-    refused = "don't know" in answer.lower() or "do not know" in answer.lower()
+    refused = not token_info["answered"]
 
     return jsonify({
         "answer": answer,
