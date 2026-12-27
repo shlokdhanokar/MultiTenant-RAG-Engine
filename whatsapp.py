@@ -46,6 +46,8 @@ _NOTICES = {
     "team_will_reply": {
         "English": "Thanks for your message. Our team will get back to you soon.",
         "Hinglish": "Aapke message ke liye dhanyavaad. Hamari team jaldi aapse baat karegi.",
+        "Telugu": "మీ సందేశానికి ధన్యవాదాలు. మా సిబ్బంది త్వరలో మీకు సమాధానం ఇస్తారు.",
+        "Tenglish": "Mee message ki thanks andi. Maa staff meeku tvaralo reply istaru.",
         "Hindi": "आपके मैसेज के लिए धन्यवाद। हमारी टीम जल्द ही आपसे संपर्क करेगी।",
     },
 }
@@ -312,7 +314,10 @@ def _answer(event):
         return "failed"
 
     if not result["answered"]:
-        create_handoff(project, text, "unanswered", **contact)
+        create_handoff(project, text, "error" if result["failed"] else "unanswered", **contact)
+    if result["failed"]:
+        send_text(project, sender, _notice("team_will_reply", language))
+        return "failed"
     send_text(project, sender, result["text"])
 
     base_url = os.getenv("APP_BASE_URL", "").rstrip("/")

@@ -76,6 +76,8 @@ def _problems(case, result):
         return ["the AI service failed"]
     if case.get("answered") is not None and result["answered"] != case["answered"]:
         found.append("should have answered" if case["answered"] else "should have said it doesn't know")
+    if not result["answered"] and not any(w in text for w in ("staff", "स्टाफ", "సిబ్బంది")):
+        found.append("did not say the staff will reply")
     if case.get("expect") and not any(e.lower() in text for e in case["expect"]):
         found.append(f"missing {case['expect'][0]!r}")
     for phrase in case.get("forbid", []):

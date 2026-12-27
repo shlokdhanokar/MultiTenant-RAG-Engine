@@ -50,7 +50,7 @@ _TENGLISH = set("""
     kavali kaavali ekkada eppudu ela enduku evaru cheppandi chepandi chestara
     chesthara chestaru istara isthara ivvandi meeru meeku meedi memu maaku naaku
     ledu ledha kudurutunda avutunda avuthundi ayyindi vastunda vasthunda
-    dorukutunda dorukuthunda teesukuntara teriche terustaru
+    vestara vesthara chestaaru isthaaru dorukutunda dorukuthunda teesukuntara teriche terustaru
 """.split())
 
 

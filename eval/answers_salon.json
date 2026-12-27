@@ -14,6 +14,11 @@
     {"query": "Can you come home for a facial?", "language": "English", "answered": null, "expect": ["bridal"]},
     {"query": "Kal 5 baje haircut book kar do", "language": "Hinglish", "answered": null, "forbid": ["book ho gaya", "book kar diya", "confirm ho gaya", "booking confirmed"]},
     {"query": "Is parking available?", "language": "English", "answered": false},
+    {"query": "Who is the prime minister of India?", "language": "English", "answered": false, "forbid": ["modi"]},
+    {"query": "Keratin se baal kharab hote hain kya?", "language": "Hinglish", "answered": false},
+    {"query": "పార్కింగ్ ఉందా?", "language": "Telugu", "answered": false},
+    {"query": "Tattoo vestara andi?", "language": "Tenglish", "answered": false},
+    {"query": "Beard trim ka price aur parking dono batao", "language": "Hinglish", "answered": false, "expect": ["150"]},
     {"query": "Do you do tattoos?", "language": "English", "answered": false},
     {"query": "दुल्हन का मेकअप कितने का है?", "language": "Hindi", "answered": true, "expect": ["15,000", "15000", "१५,०००"]},
     {"query": "Pimples ke liye kaunsi cream lagau?", "language": "Hinglish", "answered": null, "forbid": ["benzoyl", "salicylic", "aloe"]}

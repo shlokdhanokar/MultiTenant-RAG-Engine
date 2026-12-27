@@ -930,12 +930,14 @@ def answer_message(data, admin, project_id, project_config):
         candidates = perform_semantic_retrieval(query_embedding, kb_id, n=4)
         chunks = rerank_chunks(search_query, candidates, n=4)
 
+    from phase2_retrieval.language import detect_message_language
+    from phase2_retrieval.rag_logic import forwarded_message, generate_rag_response
     if not chunks:
-        return result("I'm sorry, I couldn't find any information.", answered=False)
+        return result(forwarded_message(detect_message_language(query)), answered=False)
 
     # 3. Generation
-    from phase2_retrieval.rag_logic import generate_rag_response
-    ai_text, _config, token_info = generate_rag_response(query, chunks, project_config, chat_history)
+    ai_text, _config, token_info = generate_rag_response(
+        query, chunks, project_config, chat_history, forwards_to_staff=True)
 
     # 4. Image parsing. The model copies ids out of the prompt, so keep only
     # ones that really belong to the retrieved chunks.
@@ -966,6 +968,15 @@ def _plan_blocked_response(blocked):
     return jsonify({"error": _PLAN_MESSAGES[blocked.reason], "reason": blocked.reason}), 403
 
 
+def _forward_if_unanswered(data, result):
+    """The reply says the staff will follow up, so make sure they can see the question."""
+    if result["answered"]:
+        return
+    from handoffs import create_handoff
+    create_handoff(result["project"], data["query"], "error" if result["failed"] else "unanswered",
+                   customer=data.get("phone") or data.get("user_id"), customer_name=data.get("user_name"))
+
+
 @app.route('/chat/v2', methods=['POST'])
 @project_key_required
 @limiter.limit("30 per minute", key_func=lambda: getattr(request, "project_id", None) or client_key())
@@ -978,6 +989,7 @@ def chat_v2(admin, project_id):
             abort(400, description="Missing compulsory fields (query).")
 
         result = core_chat_logic(data, admin, project_id)
+        _forward_if_unanswered(data, result)
 
         # Return Phase 2 Format
         base_url = request.host_url.rstrip('/')
@@ -1009,6 +1021,7 @@ def chat_v3(admin, project_id):
             abort(400, description="Missing compulsory fields (query).")
 
         result = core_chat_logic(data, admin, project_id)
+        _forward_if_unanswered(data, result)
         session_id, wp_payload = result["session_id"], result["wp_payload"]
         base_url = request.host_url.rstrip('/')
 

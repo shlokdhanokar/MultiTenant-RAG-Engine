@@ -166,6 +166,19 @@ def test_unanswered_marker_is_hidden_and_reported(business, llm):
     assert body["answered"] is False
     assert body["reply"][0]["content"] == "Sorry, I don't have that information."
 
+    # The customer is told that staff will reply, so staff must be able to see it.
+    assert "forwarded your message to our staff" in llm.calls[-1]["system_instruction"]
+    url = f"/admin/project/{shop.project_id}/handoffs"
+    [handoff] = shop.api.get(url, headers=shop.admin).get_json()["handoffs"]
+    assert (handoff["question"], handoff["reason"]) == ("Do you sell cars?", "unanswered")
+
+
+def test_a_client_without_documents_forwards_every_question(business, llm):
+    shop = business()
+    assert "staff ko bhej diya" in shop.chat("Price kitna hai?").get_json()["reply"][0]["content"]
+    handoffs = shop.api.get(f"/admin/project/{shop.project_id}/handoffs", headers=shop.admin).get_json()
+    assert len(handoffs["handoffs"]) == 1
+
 
 def test_made_up_image_ids_are_dropped(business, llm):
     shop = business()
