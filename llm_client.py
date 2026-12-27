@@ -15,6 +15,8 @@ provider swap is a config change rather than a code change.
 import json
 import logging
 import os
+import re
+import threading
 import time
 
 logger = logging.getLogger(__name__)
@@ -37,7 +39,7 @@ GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
 OPENAI_CHAT_MODEL = os.getenv("OPENAI_CHAT_MODEL", "gpt-4o-mini")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
 
-GEMINI_CHAT_MODEL = os.getenv("GEMINI_CHAT_MODEL", "gemini-2.5-flash")
+GEMINI_CHAT_MODEL = os.getenv("GEMINI_CHAT_MODEL", "gemini-3.5-flash-lite")
 
 # Providers that speak the OpenAI chat-completions dialect share one code path;
 # they differ only in endpoint, key, and default model.
@@ -67,6 +69,7 @@ if FREE_PROVIDER and (FREE_PROVIDER not in OPENAI_COMPATIBLE or FREE_PROVIDER ==
 _free_resumes_at = 0.0
 
 _gemini_client = None
+_gemini_lock = threading.Lock()
 _http_session_obj = None
 
 
@@ -107,12 +110,14 @@ class LLMResponse:
 
 def _gemini():
     global _gemini_client
-    if _gemini_client is None:
-        from google import genai
-        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        if not api_key:
-            raise LLMError("GEMINI_API_KEY not set (required for embeddings)")
-        _gemini_client = genai.Client(api_key=api_key)
+    # Two threads creating it at once would leave one with a closed client.
+    with _gemini_lock:
+        if _gemini_client is None:
+            from google import genai
+            api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+            if not api_key:
+                raise LLMError("GEMINI_API_KEY not set (required for embeddings)")
+            _gemini_client = genai.Client(api_key=api_key)
     return _gemini_client
 
 
@@ -284,11 +289,22 @@ def _to_openai_messages(contents):
 
 # ---------------------------------------------------------------- Gemini
 
+def _gemini_retry_after(error):
+    """Seconds Google asks to wait after a 429, or None."""
+    if getattr(error, "code", None) != 429:
+        return None
+    match = re.search(r"retryDelay\W+([\d.]+)s", str(error))
+    return float(match.group(1)) if match else None
+
+
 def _gemini_call(system_instruction, contents, temperature, max_output_tokens,
                  json_mode, tools, model, thinking_budget):
     from google.genai import types
 
-    cfg = {"temperature": temperature}
+    model = model or GEMINI_CHAT_MODEL
+    # Gemini 3.5 and later ignore temperature, and will reject it in future.
+    older = model.startswith(("gemini-2", "gemini-3.1", "gemini-3-"))
+    cfg = {"temperature": temperature} if older else {}
     if system_instruction:
         cfg["system_instruction"] = system_instruction
     if max_output_tokens:
@@ -305,14 +321,18 @@ def _gemini_call(system_instruction, contents, temperature, max_output_tokens,
             for t in tools
         ])]
     if thinking_budget is not None:
-        # Gemini 2.5 spends thinking tokens against max_output_tokens, so an
+        # Gemini spends thinking tokens against max_output_tokens, so an
         # unbounded budget on a tightly-capped call can consume the entire
         # allowance and return empty text. Every task here is shallow enough
         # not to need it.
-        cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=thinking_budget)
+        # Newer models take a level in place of a budget, and reject a budget of 0.
+        cfg["thinking_config"] = (
+            types.ThinkingConfig(thinking_budget=thinking_budget) if model.startswith("gemini-2")
+            else types.ThinkingConfig(thinking_level="minimal" if thinking_budget == 0 else "medium")
+        )
 
     raw = _gemini().models.generate_content(
-        model=model or GEMINI_CHAT_MODEL,
+        model=model,
         contents=contents,
         config=types.GenerateContentConfig(**cfg),
     )
@@ -322,7 +342,7 @@ def _gemini_call(system_instruction, contents, temperature, max_output_tokens,
     return (
         LLMResponse(raw.text if not calls else (raw.text or ""), calls),
         _usage(
-            model or GEMINI_CHAT_MODEL,
+            model,
             getattr(meta, "prompt_token_count", 0),
             getattr(meta, "candidates_token_count", 0),
             getattr(meta, "total_token_count", None),
@@ -388,7 +408,7 @@ def generate_text(
     active = (provider or PROVIDER).lower()
     last_error = None
 
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             if active in OPENAI_COMPATIBLE:
                 response, token_info = _openai_compatible_call(
@@ -404,14 +424,14 @@ def generate_text(
             return response, token_info
         except Exception as e:
             last_error = e
-            logger.error(f"{operation} failed on {active} (attempt {attempt + 1}/2): {e}")
-            # A per-minute limit clears in seconds, so it is worth the wait. A
-            # daily one is not, and the caller should hear about it now.
-            wait = getattr(e, "retry_after", None) or 1
-            if wait > MAX_RETRY_WAIT_SECONDS:
+            logger.error(f"{operation} failed on {active} (attempt {attempt + 1}): {e}")
+            # A per-minute limit clears in seconds, so it is worth the wait, and
+            # a second one, because requests and tokens are limited separately.
+            # A daily limit is not, and the caller should hear about it now.
+            retry_after = getattr(e, "retry_after", None) or _gemini_retry_after(e)
+            if (retry_after or 0) > MAX_RETRY_WAIT_SECONDS or attempt == (1 if retry_after is None else 2):
                 break
-            if attempt == 0:
-                time.sleep(wait)
+            time.sleep(retry_after or 1)
 
     raise LLMError(f"{operation} failed after retries: {last_error}")
 

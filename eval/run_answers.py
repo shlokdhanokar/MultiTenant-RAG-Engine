@@ -36,16 +36,21 @@ def _load_document(server, project_id, sections, free=False):
     from phase1_upload.chunker import generate_semantic_chunks, group_content_by_topic
     from phase1_upload.ingest import analyze_document
 
-    document = docx.Document()
-    for heading, body in sections:
-        document.add_heading(heading, level=1)
-        document.add_paragraph(body)
-    buffer = io.BytesIO()
-    document.save(buffer)
+    if isinstance(sections, str):
+        with open(sections, "rb") as f:
+            content = f.read()
+    else:
+        document = docx.Document()
+        for heading, body in sections:
+            document.add_heading(heading, level=1)
+            document.add_paragraph(body)
+        buffer = io.BytesIO()
+        document.save(buffer)
+        content = buffer.getvalue()
     if free:
         # Free mode never reads the embeddings, so it can be tested without Gemini.
         server.generate_text_embedding = lambda text, **_: [1.0] * 1536
-    layout = analyze_document(buffer.getvalue(), "eval.docx")
+    layout = analyze_document(content, "eval.docx")
     chunks = generate_semantic_chunks(group_content_by_topic(layout["semantic_blocks"]))
     server.bulk_insert_chunks(
         server.format_mongodb_documents(chunks, "eval.docx", "eval", project_id, "eval"))
@@ -94,6 +99,7 @@ def main():
 
     import server
     from database import db
+    from phase2_retrieval.rag_logic import GenerationError
 
     project_id = f"eval-{uuid.uuid4()}"
     db["adminprojects"].insert_one({"projectId": project_id, "adminId": "eval", "buttons": [],
@@ -103,15 +109,22 @@ def main():
     if args.only:
         cases = [c for c in cases if any(o in " > ".join(c["turns"]) for o in args.only.split("|"))]
     try:
-        sections = spec["document"] + (FILLER if args.long else [])
+        sections = spec["document"]
+        if isinstance(sections, str):  # a file next to the cases
+            sections = os.path.join(os.path.dirname(os.path.abspath(args.cases)), sections)
+        elif args.long:
+            sections = sections + FILLER
         count = _load_document(server, project_id, sections, args.free)
         if not args.free:
             _wait_until_indexed(project_id, count)
         for number, case in enumerate(cases):
             for turn in case["turns"]:
                 start = time.perf_counter()
-                result = server.core_chat_logic(
-                    {"query": turn, "phone": f"eval-{number}"}, {"adminId": "eval"}, project_id)
+                try:
+                    result = server.core_chat_logic(
+                        {"query": turn, "phone": f"eval-{number}"}, {"adminId": "eval"}, project_id)
+                except GenerationError as e:
+                    result = {"text": str(e)[:200], "answered": False, "failed": True}
                 seconds.append(time.perf_counter() - start)
             problems = _problems(case, result)
             failures += bool(problems)

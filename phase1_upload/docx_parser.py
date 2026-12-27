@@ -91,6 +91,7 @@ def analyze_docx_layout(docx_bytes: bytes):
     """
     import io
     from docx import Document
+    from docx.table import Table
 
     try:
         document = Document(io.BytesIO(docx_bytes))
@@ -100,33 +101,41 @@ def analyze_docx_layout(docx_bytes: bytes):
 
     body_size = _body_font_size(document.paragraphs)
 
+    # Paragraphs and tables are read in document order, so that a price table
+    # stays under its own heading.
     semantic_blocks = []
-    for index, paragraph in enumerate(document.paragraphs):
-        text = (paragraph.text or "").strip()
-        if not text:
-            continue
 
+    def add(text, block_type, font_size=0):
+        index = len(semantic_blocks)  # preserves document order for image anchoring
         semantic_blocks.append({
             "page_number": 0,
             "text": text,
-            "font_size": _paragraph_font_size(paragraph) or 0,
-            "bbox": (0, index, 0, index),  # preserves document order for image anchoring
-            "type": _classify_paragraph(paragraph, body_size),
+            "font_size": font_size,
+            "bbox": (0, index, 0, index),
+            "type": block_type,
         })
 
-    # Tables carry content that would otherwise be dropped entirely.
-    for table in document.tables:
-        for row in table.rows:
-            cells = [(c.text or "").strip() for c in row.cells]
-            row_text = " | ".join(c for c in cells if c)
-            if row_text:
-                semantic_blocks.append({
-                    "page_number": 0,
-                    "text": row_text,
-                    "font_size": 0,
-                    "bbox": (0, len(semantic_blocks), 0, len(semantic_blocks)),
-                    "type": "Paragraph",
-                })
+    for item in document.iter_inner_content():
+        if isinstance(item, Table):
+            for row in item.rows:
+                cells = []
+                previous = None
+                for cell in row.cells:
+                    # A merged cell is listed once for every column it spans.
+                    if cell._tc is not previous:
+                        cells.append(" ".join((cell.text or "").split()))
+                    previous = cell._tc
+                if not any(cells):
+                    continue
+                # An empty box must read as unknown: given "Parking" alone, the
+                # model told a customer that parking is available.
+                filled = max(i for i, c in enumerate(cells) if c)
+                last = max(filled, 1) if len(cells) > 1 else 0
+                add(" | ".join(c or "not given" for c in cells[:last + 1]) + ".", "Paragraph")
+            continue
+        text = (item.text or "").strip()
+        if text:
+            add(text, _classify_paragraph(item, body_size), _paragraph_font_size(item) or 0)
 
     images = []
     for rel in document.part.rels.values():

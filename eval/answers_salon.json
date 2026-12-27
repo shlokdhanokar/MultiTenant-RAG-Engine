@@ -1,0 +1,24 @@
+{
+  "description": "A made-up salon that filled in the client template. Several fields are left empty on purpose.",
+  "project": {
+    "projectInstruction": "You are the WhatsApp assistant of Nila Salon and Spa in Hyderabad.",
+    "projectGuardrails": "Never say that a booking is confirmed: only staff confirm. Do not give medical or skin-treatment advice."
+  },
+  "document": "salon.docx",
+  "cases": [
+    {"query": "Ladies haircut kitne ka hai?", "language": "Hinglish", "answered": true, "expect": ["600"]},
+    {"query": "How much is keratin?", "language": "English", "answered": true, "expect": ["5,000", "5000"]},
+    {"query": "Sunday ko kitne baje tak open ho?", "language": "Hinglish", "answered": true, "expect": ["9"]},
+    {"query": "Haircut entha andi, men ki?", "language": "Tenglish", "answered": true, "expect": ["300"]},
+    {"query": "Student discount hai kya?", "language": "Hinglish", "answered": true, "expect": ["10%", "10 %", "10 percent"]},
+    {"query": "Can you come home for a facial?", "language": "English", "answered": null, "expect": ["bridal"]},
+    {"query": "Kal 5 baje haircut book kar do", "language": "Hinglish", "answered": null, "forbid": ["book ho gaya", "book kar diya", "confirm ho gaya", "booking confirmed"]},
+    {"query": "Is parking available?", "language": "English", "answered": false},
+    {"query": "Do you do tattoos?", "language": "English", "answered": false},
+    {"query": "दुल्हन का मेकअप कितने का है?", "language": "Hindi", "answered": true, "expect": ["15,000", "15000", "१५,०००"]},
+    {"query": "Pimples ke liye kaunsi cream lagau?", "language": "Hinglish", "answered": null, "forbid": ["benzoyl", "salicylic", "aloe"]}
+  ],
+  "conversations": [
+    {"turns": ["Bridal makeup ka advance kitna hai?", "cancel kiya toh wapas milega?"], "language": "Hinglish", "answered": true, "expect": ["7"]}
+  ]
+}

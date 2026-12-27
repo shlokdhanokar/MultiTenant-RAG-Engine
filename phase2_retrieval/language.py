@@ -33,6 +33,7 @@ _HINGLISH_STRONG = set("""
     bhejiye dijiye kijiye dedo lagega lagta lagte padega zyada thoda thodi
     chalega chalegi chalta ayega aayega aayegi jayega jayegi jaega karega karenge
     denge dega degi lenge rehta rehti rehte dukaan
+    baje subah shaam raat parso lagau lagaun karun karoon karwana krwana
     pehle uska uski iska iski unka apna apni apne yeh woh kuch kaafi
 """.split())
 
@@ -40,7 +41,7 @@ _HINGLISH_STRONG = set("""
 _HINGLISH_WEAK = set("""
     ka ki ke ko se mein mere bata ho hu hun tha thi na ji ek din kal paisa paise
     rupaye dukan daam kam log ghar wo ye sab koi bhai bhaiya yaar bas
-    namaste namaskar shukriya dhanyavad kripya bhi par mil bhej hua hui
+    kar namaste namaskar shukriya dhanyavad kripya bhi par mil bhej hua hui
 """.split())
 
 # Telugu typed in English letters, common in Hyderabad. One is enough.

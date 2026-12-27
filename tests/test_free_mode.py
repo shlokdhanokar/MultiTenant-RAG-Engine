@@ -85,6 +85,14 @@ def test_keyword_search_finds_the_right_part_of_a_long_document():
     assert len(keyword_search("anything", chunks)) == 6
 
 
+def test_reads_how_long_google_asks_to_wait():
+    class Limited(Exception):
+        code = 429
+    assert llm_client._gemini_retry_after(Limited("{'retryDelay': '12.5s'}")) == 12.5
+    assert llm_client._gemini_retry_after(Limited("quota")) is None
+    assert llm_client._gemini_retry_after(ValueError("retryDelay: 5s")) is None
+
+
 @pytest.mark.parametrize("raw,expected", [
     ("[ANSWERED] Rs 850.", ("Rs 850.", True)),
     ("[ANSWERED] Rs 850. [UNANSWERED] (No more details)", ("Rs 850.", True)),
@@ -96,7 +104,7 @@ def test_reads_whether_the_question_was_answered(raw, expected):
     assert split_answer_tag(raw) == expected
 
 
-@pytest.mark.parametrize("retry_after,calls", [(5, 2), (9000, 1)])
+@pytest.mark.parametrize("retry_after,calls", [(5, 3), (9000, 1)])
 def test_waits_for_a_short_limit_but_not_a_daily_one(monkeypatch, retry_after, calls):
     seen, slept = [], []
 

@@ -10,6 +10,7 @@ from phase2_retrieval.language import detect_document_language, detect_message_l
     ("uska price?", "Hinglish"),
     ("warranty milegi?", "Hinglish"),
     ("UPI chalega?", "Hinglish"),
+    ("Kal 5 baje haircut book kar do", "Hinglish"),
     ("2 HP pump entha andi?", "Tenglish"),
     ("Sunday open untunda?", "Tenglish"),
     ("क्या आप रविवार को खुले हैं?", "Hindi"),
