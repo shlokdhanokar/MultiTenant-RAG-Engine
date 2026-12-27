@@ -152,7 +152,7 @@ sudo systemctl enable rag-engine
 sudo systemctl restart rag-engine
 
 # ---------------------------------------------------------------- nginx
-# The proxy headers live in a snippet because seven location blocks need them
+# The proxy headers live in a snippet because several location blocks need them
 # and a copy that drifts from the others is the kind of bug that only shows up
 # as a rate limit counting the wrong client.
 sudo mkdir -p /etc/nginx/snippets
@@ -183,6 +183,8 @@ server {
     location ^~ /admin/                       { include snippets/rag-proxy.conf; }
     location ^~ /image/                       { include snippets/rag-proxy.conf; }
     location ^~ /webhooks/                    { include snippets/rag-proxy.conf; }
+    location ^~ /portal/                      { include snippets/rag-proxy.conf; }
+    location = /portal                        { return 301 /portal/; }
 
     # Hashed asset filenames are content-addressed, so they can cache hard.
     location /assets/ {

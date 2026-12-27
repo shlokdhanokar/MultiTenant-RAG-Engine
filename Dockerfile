@@ -18,7 +18,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY server.py demo_api.py database.py config.py token_logger.py \
      seed_registry.py llm_client.py logging_config.py rate_limit.py \
      whatsapp.py handoffs.py documents.py plan_limits.py project_settings.py \
-     auth.py dashboard.py ./
+     auth.py dashboard.py crm.py portal.py portal_accounts.py ./
 COPY dashboard_ui/ ./dashboard_ui/
 COPY phase1_upload/ ./phase1_upload/
 COPY phase2_retrieval/ ./phase2_retrieval/

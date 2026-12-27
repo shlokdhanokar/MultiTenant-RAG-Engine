@@ -28,12 +28,14 @@ the client to the standard AI.
 Set `MAX_API_KEYS_LIMIT` before registering: it is the number of clients one
 admin account can have, and the default is 5.
 
-nginx must pass `/webhooks/` to the app. `terraform/deploy.sh` does this on a new
-server. On an existing one, add this beside the other `location` lines **in the
+nginx must pass `/webhooks/` and `/portal/` to the app. `terraform/deploy.sh` does this on a new
+server. On an existing one, add these beside the other `location` lines **in the
 443 server block**, then run `sudo nginx -t && sudo systemctl reload nginx`:
 
 ```nginx
 location ^~ /webhooks/ { include snippets/rag-proxy.conf; }
+location ^~ /portal/ { include snippets/rag-proxy.conf; }
+location = /portal { return 301 /portal/; }
 ```
 
 In the Meta app, open WhatsApp → Configuration. Set the callback URL to
@@ -45,7 +47,13 @@ the **messages** field.
 The easy way is the dashboard at `https://<server>/admin/dashboard`. Sign in with
 the admin `apiKey` from registering (first command below). There you can add
 clients, upload documents, try questions, connect WhatsApp, start trials, pause
-replies, and see chats and questions waiting for staff.
+replies, and see chats and questions waiting for staff. It also keeps your leads,
+payments and notes.
+
+To let a client look after their own assistant, open them in the dashboard, go to
+Account, and create a login. Send them the one-time link it gives you. They choose
+a password and then sign in at `https://<server>/portal/`. They see only their own
+business, and never your notes, prices or AI settings.
 
 The same things from the command line:
 

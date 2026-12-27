@@ -7,9 +7,13 @@ from database import db
 _TEXT_FIELDS = ("projectName", "projectDescription", "projectInstruction", "projectGuardrails")
 
 
-def _phone(value):
+def parse_phone(value):
     digits = "".join(c for c in str(value) if c.isdigit())
-    if not 10 <= len(digits) <= 15:
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) == 10:  # an Indian number typed without its country code
+        digits = "91" + digits
+    if not 11 <= len(digits) <= 15:
         raise ValueError("phone must include the country code, for example 919876543210")
     return digits
 
@@ -61,7 +65,7 @@ def parse_settings(data, project_id=None):
             raise ValueError("staffAlert needs a phone")
         else:
             out["staffAlert"] = {
-                "phone": _phone(alert["phone"]),
+                "phone": parse_phone(alert["phone"]),
                 "templateName": alert.get("templateName"),
                 "templateLanguage": alert.get("templateLanguage", "en"),
             }

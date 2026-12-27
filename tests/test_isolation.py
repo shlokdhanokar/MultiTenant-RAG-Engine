@@ -73,7 +73,9 @@ def test_every_route_is_public_on_purpose_or_needs_a_key(api):
     """A new route without a key check fails here until it is listed."""
     public = {"/health", "/image/<image_id>", "/admin/register", "/integrations/oauth/callback",
               "/webhooks/whatsapp", "/static/<path:filename>",
-              "/admin/dashboard", "/admin/dashboard/<path:name>"}
+              "/admin/dashboard", "/admin/dashboard/<path:name>",
+              # The portal's page, and signing in and out of it.
+              "/portal/", "/portal/<name>", "/portal/api/login", "/portal/api/setup", "/portal/api/logout"}
     for rule in server.app.url_map.iter_rules():
         if rule.rule in public or rule.rule.startswith("/api/demo/"):
             continue
@@ -81,5 +83,6 @@ def test_every_route_is_public_on_purpose_or_needs_a_key(api):
             url = rule.rule
             for argument in rule.arguments:
                 url = url.replace(f"<{argument}>", "x")
-            r = api.open(url, method=method, data=json.dumps({}), content_type="application/json")
+            r = api.open(url, method=method, data=json.dumps({}), content_type="application/json",
+                         headers={"X-Requested-With": "pagereply"})
             assert r.status_code == 401, f"{method} {rule.rule}"

@@ -11,7 +11,7 @@ def _overview(shop):
 def test_page_loads_without_a_key_but_holds_no_data(api):
     page = api.get("/admin/dashboard")
     assert page.status_code == 200 and "script-src 'self'" in page.headers["Content-Security-Policy"]
-    assert api.get("/admin/dashboard/app.js").status_code == 200
+    assert api.get("/admin/dashboard/admin.js").status_code == 200
     assert api.get("/admin/dashboard/../server.py").status_code == 404
     r = api.get("/admin/overview")
     assert r.status_code == 401 and "error" in r.get_json()

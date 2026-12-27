@@ -126,8 +126,9 @@ def log_incoming_request(response):
     duration_ms = (time.time() - getattr(request, 'start_time', time.time())) * 1000
 
     payload = None
-    # Customers' WhatsApp messages belong in their chat history, not in the logs.
-    if request.is_json and not request.path.startswith("/webhooks/"):
+    # Customers' WhatsApp messages belong in their chat history, not in the logs,
+    # and the portal's requests carry passwords.
+    if request.is_json and not request.path.startswith(("/webhooks/", "/portal/")):
         try:
             payload = redact_secrets(request.get_json(silent=True))
         except Exception:
@@ -1216,6 +1217,12 @@ app.register_blueprint(whatsapp_bp)
 # ===== OWNER'S DASHBOARD =====
 from dashboard import dashboard_bp
 app.register_blueprint(dashboard_bp)
+
+from crm import crm_bp
+app.register_blueprint(crm_bp)
+
+from portal import portal_bp
+app.register_blueprint(portal_bp)
 
 
 if __name__ == "__main__":
