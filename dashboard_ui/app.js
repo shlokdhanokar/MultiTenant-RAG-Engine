@@ -98,6 +98,13 @@ function limitField(value) {
     el('option', { value: '', selected: value === null || value === undefined }, 'No limit')));
 }
 
+function aiField(value) {
+  return el('label', {}, 'AI', el('span', { class: 'hint' }, 'Free suits a trial: about 50 replies a day, shared by all free clients.'),
+    el('select', { name: 'aiMode' },
+      el('option', { value: 'free', selected: value === 'free' }, 'Free (Groq only)'),
+      el('option', { value: 'standard', selected: value !== 'free' }, 'Standard (uses Gemini)')));
+}
+
 const values = form => Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v]));
 
 // ----------------------------------------------------------------- sign in
@@ -165,7 +172,7 @@ function addClient() {
         projectName: v.name,
         projectInstruction: `You are the WhatsApp assistant of ${v.name}. ${v.about}`,
         projectGuardrails: v.guardrails, buttons: [],
-        replyLimit: v.replyLimit ? Number(v.replyLimit) : null,
+        replyLimit: v.replyLimit ? Number(v.replyLimit) : null, aiMode: v.aiMode,
       };
       if (v.staffPhone) body.staffAlert = { phone: v.staffPhone };
       const created = await api('/project', { method: 'POST', json: body });
@@ -181,6 +188,7 @@ function addClient() {
   el('div', { class: 'row' }, limitField(PLANS.Starter),
     field('staffPhone', 'Staff WhatsApp number', { type: 'tel', placeholder: '919876543210' })),
   el('p', { class: 'hint' }, 'Staff get the questions the assistant cannot answer. Include the country code. You can add it later.'),
+  aiField('free'),
   el('div', { class: 'actions' }, el('button', { class: 'primary' }, 'Add client'),
     el('button', { type: 'button', onclick: () => dialog.close() }, 'Cancel'))));
   document.body.append(dialog);
@@ -212,7 +220,7 @@ async function showClient(client, tab) {
         !paused && !onTrial && el('button', {
           onclick: run(() => confirm3Days(client) && update({ trialDays: 3 }, 'The 3-day trial has started')) }, 'Start 3-day trial'),
         !paused && onTrial && el('button', { class: 'primary',
-          onclick: run(() => update({ trialDays: null }, 'Moved to a paid plan. The trial end date is removed')) }, 'Client has paid'),
+          onclick: run(() => update({ trialDays: null, aiMode: 'standard' }, 'Moved to a paid plan with the standard AI')) }, 'Client has paid'),
         el('button', { onclick: run(() => update({ projectStatus: paused ? 'active' : 'inactive' }, paused ? 'Replies are on' : 'Replies are off')) },
           paused ? 'Resume replies' : 'Pause replies'))),
     !ready && el('section', { class: 'card' }, el('h2', {}, 'Before going live'), el('ul', { class: 'steps' },
@@ -334,10 +342,11 @@ function tabSettings(client, update) {
     el('form', { class: 'card', onsubmit: run(event => {
       const v = values(event.target);
       return update({ projectName: v.name, projectInstruction: v.instruction, projectGuardrails: v.guardrails,
-        replyLimit: v.replyLimit ? Number(v.replyLimit) : null }, 'Assistant saved');
+        replyLimit: v.replyLimit ? Number(v.replyLimit) : null, aiMode: v.aiMode }, 'Assistant saved');
     }) },
     el('h2', {}, 'Assistant'),
     el('div', { class: 'row' }, field('name', 'Business name', { required: true, value: client.projectName }), limitField(client.replyLimit)),
+    aiField(client.aiMode),
     field('instruction', 'Who the assistant is', { area: true, required: true, value: client.projectInstruction }),
     field('guardrails', 'What it must not do', { area: true, value: client.projectGuardrails }),
     el('div', { class: 'actions' }, el('button', { class: 'primary' }, 'Save assistant'))),

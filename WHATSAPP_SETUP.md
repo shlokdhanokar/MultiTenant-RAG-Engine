@@ -18,6 +18,13 @@ project. Replies move to Gemini when Groq's limit is reached and return to Groq
 when it resets. Searching documents always uses the Gemini key. Put a monthly
 spending cap on the Google project.
 
+A client can also be put on the free AI alone (`"aiMode": "free"`, or "Free" in
+the dashboard), which suits a trial. Groq writes every reply and search runs on
+keywords, so no customer message goes to Gemini. When Groq's limit is reached the
+customer is told the team will reply. Uploaded documents still go to Gemini once
+to be indexed, so keep confidential ones for a paid key. "Client has paid" moves
+the client to the standard AI.
+
 Set `MAX_API_KEYS_LIMIT` before registering: it is the number of clients one
 admin account can have, and the default is 5.
 

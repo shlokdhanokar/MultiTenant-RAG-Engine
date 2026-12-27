@@ -1,4 +1,5 @@
 """Validation for the project settings an admin can set or change."""
+import os
 from datetime import datetime, timedelta, timezone
 
 from database import db
@@ -29,6 +30,13 @@ def parse_settings(data, project_id=None):
         if data["projectStatus"] not in ("active", "inactive"):
             raise ValueError("projectStatus must be active or inactive")
         out["projectStatus"] = data["projectStatus"]
+
+    if "aiMode" in data:
+        if data["aiMode"] not in ("free", "standard"):
+            raise ValueError("aiMode must be free or standard")
+        if data["aiMode"] == "free" and not os.getenv("GROQ_API_KEY"):
+            raise ValueError("The free AI needs GROQ_API_KEY on the server")
+        out["aiMode"] = data["aiMode"]
 
     if "trialDays" in data:
         days = data["trialDays"]

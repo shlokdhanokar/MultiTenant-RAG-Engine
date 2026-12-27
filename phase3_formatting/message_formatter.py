@@ -71,7 +71,7 @@ When a session is EXPIRED (>24h), choose the best pre-approved template and fill
 Return ONLY the full template JSON object."""
 
 
-def format_rag_to_session_message(rag_text, image_urls, buttons, user_info, query=None, tag_ids=None, is_expired=False, templates=None):
+def format_rag_to_session_message(rag_text, image_urls, buttons, user_info, query=None, tag_ids=None, is_expired=False, templates=None, provider=None):
     """
     Agentic AI: LLM selects optimal WhatsApp session type, generates contextual
     buttons, and formats content. Python validates WhatsApp constraints.
@@ -93,6 +93,7 @@ Fill the best template with the RAG information."""
                 json_mode=True,
                 max_output_tokens=2000,
                 operation="Template Selection Agent",
+                provider=provider,
             )
             result = json.loads(resp.text)
             chosen_type = result.get("template_type", "template")
@@ -120,6 +121,7 @@ Choose the best WhatsApp session type and format the response."""
                 json_mode=True,
                 max_output_tokens=2000,
                 operation="WhatsApp Formatting Agent",
+                provider=provider,
             )
             llm_output = json.loads(resp.text)
         except Exception as e:

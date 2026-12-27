@@ -3,6 +3,7 @@ Every client's project sits under one admin account, so these tests put both
 businesses there: the project alone has to keep them apart.
 """
 import json
+import uuid
 
 import pytest
 
@@ -15,8 +16,8 @@ SECRET = "mango"
 
 @pytest.fixture
 def two(business, llm):
-    a = business(whatsapp={"phoneNumberId": f"iso-a-{id(llm)}"})
-    b = business(admin=a.admin, whatsapp={"phoneNumberId": f"iso-b-{id(llm)}"})
+    a = business(whatsapp={"phoneNumberId": f"iso-a-{uuid.uuid4()}"})
+    b = business(admin=a.admin, whatsapp={"phoneNumberId": f"iso-b-{uuid.uuid4()}"})
     a.upload("a.docx", f"Pump price is 9000 rupees, internal code {SECRET}")
     b.upload("b.docx", "Pump price is 5000 rupees")
     a.wait_until_searchable(SECRET)

@@ -30,6 +30,8 @@ FREE_TIMEOUT_SECONDS = 15
 # not say how long to wait.
 FREE_RETRY_SECONDS = 60
 
+MAX_RETRY_WAIT_SECONDS = 20
+
 GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
 
 OPENAI_CHAT_MODEL = os.getenv("OPENAI_CHAT_MODEL", "gpt-4o-mini")
@@ -403,8 +405,13 @@ def generate_text(
         except Exception as e:
             last_error = e
             logger.error(f"{operation} failed on {active} (attempt {attempt + 1}/2): {e}")
+            # A per-minute limit clears in seconds, so it is worth the wait. A
+            # daily one is not, and the caller should hear about it now.
+            wait = getattr(e, "retry_after", None) or 1
+            if wait > MAX_RETRY_WAIT_SECONDS:
+                break
             if attempt == 0:
-                time.sleep(1)
+                time.sleep(wait)
 
     raise LLMError(f"{operation} failed after retries: {last_error}")
 

@@ -8,6 +8,7 @@ database in .env and makes about 50 small model calls.
 Usage:
     python eval/run_answers.py                      # the sample pump shop
     python eval/run_answers.py eval/client.json     # a client's own questions
+    python eval/run_answers.py --free               # as a client on the free AI
 """
 import argparse
 import io
@@ -71,6 +72,7 @@ def _problems(case, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("cases", nargs="?", default=os.path.join(os.path.dirname(__file__), "answers_shop.json"))
+    parser.add_argument("--free", action="store_true", help="test the free AI (Groq and keyword search)")
     args = parser.parse_args()
     with open(args.cases, encoding="utf-8") as f:
         spec = json.load(f)
@@ -79,7 +81,8 @@ def main():
     from database import db
 
     project_id = f"eval-{uuid.uuid4()}"
-    db["adminprojects"].insert_one({"projectId": project_id, "adminId": "eval", "buttons": [], **spec["project"]})
+    db["adminprojects"].insert_one({"projectId": project_id, "adminId": "eval", "buttons": [],
+                                     "aiMode": "free" if args.free else "standard", **spec["project"]})
     failures, seconds = 0, []
     cases = [{**c, "turns": [c["query"]]} for c in spec["cases"]] + spec.get("conversations", [])
     try:

@@ -126,6 +126,11 @@ def perform_semantic_retrieval(query_embedding, knowledge_base_id, n=4, candidat
     ]
     return list(chunks_collection.aggregate(pipeline))
 
+def get_project_chunks(project_id):
+    """Every chunk of one project, without embeddings, for keyword search."""
+    return list(db["chunks"].find({"knowledge_base_id": project_id}, {"embedding": 0}).sort("_id", 1))
+
+
 def get_or_create_session(session_id, user_id, admin_id, project_id, customer=None):
     """
     User-persistent session management with session/user linkage validation.

@@ -872,10 +872,13 @@ def answer_message(data, admin, project_id, project_config):
         }
 
     # ===== PHASE 4: INTENT ROUTING (Action vs RAG) =====
+    from phase2_retrieval.rag_logic import is_free_mode
     from phase4_integrations.intent_router import route_intent
     from phase4_integrations.executor import execute_action, format_action_result
 
-    intent = route_intent(query, project_id, project_config, chat_history)
+    # Integrations run on the standard AI, which free mode must not use.
+    free_mode = is_free_mode(project_config)
+    intent = {"type": "rag"} if free_mode else route_intent(query, project_id, project_config, chat_history)
 
     if intent["type"] == "action":
         # ── All other integrations → generic executor ──
@@ -901,22 +904,27 @@ def answer_message(data, admin, project_id, project_config):
     # ===== STANDARD RAG FLOW =====
 
     # 1. Turn the message into a search query in the documents' language
-    from phase2_retrieval.rag_logic import build_search_query
-    from database import get_knowledge_base_language
-    search_query = build_search_query(query, get_knowledge_base_language(kb_id), chat_history)
+    from phase2_retrieval.rag_logic import (
+        EmbeddingGenerationError, build_search_query, generate_query_embedding,
+        keyword_search, rerank_chunks,
+    )
+    from database import get_knowledge_base_language, get_project_chunks, perform_semantic_retrieval
+    search_query = build_search_query(
+        query, get_knowledge_base_language(kb_id), chat_history, free_mode=free_mode)
 
-    # 2. Retrieval (tenant-scoped vector search, then hybrid re-rank)
-    from phase2_retrieval.rag_logic import generate_query_embedding, EmbeddingGenerationError, rerank_chunks
-    from database import perform_semantic_retrieval
-    try:
-        query_embedding = generate_query_embedding(search_query)
-    except EmbeddingGenerationError as e:
-        logger.error(f"  [RETRIEVAL] Embedding generation failed: {e}")
-        return result("I'm having trouble reaching the AI service right now — please try again in a moment.",
-                      answered=False, failed=True)
-
-    candidates = perform_semantic_retrieval(query_embedding, kb_id, n=4)
-    chunks = rerank_chunks(search_query, candidates, n=4)
+    # 2. Retrieval, always limited to this project's documents
+    if free_mode:
+        chunks = keyword_search(search_query, get_project_chunks(kb_id))
+    else:
+        # Vector search, then hybrid re-rank
+        try:
+            query_embedding = generate_query_embedding(search_query)
+        except EmbeddingGenerationError as e:
+            logger.error(f"  [RETRIEVAL] Embedding generation failed: {e}")
+            return result("I'm having trouble reaching the AI service right now — please try again in a moment.",
+                          answered=False, failed=True)
+        candidates = perform_semantic_retrieval(query_embedding, kb_id, n=4)
+        chunks = rerank_chunks(search_query, candidates, n=4)
 
     if not chunks:
         return result("I'm sorry, I couldn't find any information.", answered=False)
@@ -1028,6 +1036,7 @@ def chat_v3(admin, project_id):
         from database import get_project_templates
         templates = get_project_templates(project_id)
 
+        from phase2_retrieval.rag_logic import FREE_MODE_PROVIDER, is_free_mode
         from phase3_formatting.message_formatter import format_rag_to_session_message
         agentic_payload, _ = format_rag_to_session_message(
             rag_text=result["text"],
@@ -1037,6 +1046,7 @@ def chat_v3(admin, project_id):
             query=data["query"],
             tag_ids=tag_ids,
             is_expired=result["is_expired"],
+            provider=FREE_MODE_PROVIDER if is_free_mode(result["project"]) else None,
             templates=templates
         )
 

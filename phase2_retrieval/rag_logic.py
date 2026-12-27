@@ -21,6 +21,16 @@ _LANGUAGE_RULES = {
     ),
 }
 
+# A client in free mode never has a customer's message sent to Gemini: Groq writes
+# the replies, and search runs on keywords instead of Gemini's embeddings.
+FREE_MODE_PROVIDER = "groq"
+FREE_MODE_CHUNKS = 6
+
+
+def is_free_mode(project_config):
+    return project_config.get("aiMode") == "free"
+
+
 # Words that only make sense next to the previous message.
 _FOLLOW_UP = set("""
     it its that this those these them they one ones same else also
@@ -35,7 +45,7 @@ def _needs_history(query, chat_history):
     return len(words) <= 4 or bool(_FOLLOW_UP & set(words))
 
 
-def build_search_query(query, kb_language, chat_history=None):
+def build_search_query(query, kb_language, chat_history=None, free_mode=False):
     """
     The text to search the documents with: the customer's message, rewritten in
     the documents' language and completed from the conversation ("uska price?"
@@ -61,11 +71,14 @@ def build_search_query(query, kb_language, chat_history=None):
                 "Use the conversation only to fill in what the message refers to. Keep product names, "
                 "model numbers and quantities exactly. Do not answer the message. "
                 "Return only the query."
+                + (" After it, add up to 6 other words a document might use for the same thing."
+                   if free_mode else "")
             ),
             contents=f"{conversation}LAST MESSAGE:\n{query}",
             temperature=0.0,
             max_output_tokens=200,
             operation="Search Query Rewrite",
+            provider=FREE_MODE_PROVIDER if free_mode else None,
         )
         return (response.text or "").strip() or query
     except Exception as e:
@@ -92,6 +105,44 @@ def _tokenize(text):
     """Lowercase alphanumeric tokens, stopwords removed. Numbers of any length count."""
     tokens = re.findall(r"[a-z0-9]+", (text or "").lower())
     return {t for t in tokens if t not in _STOPWORDS and (len(t) > 2 or t.isdigit())}
+
+
+def _stem(token):
+    """Enough to match "pumps" with "pump" and "warranties" with "warranty"."""
+    if len(token) > 4 and token.endswith("ies"):
+        return token[:-3] + "y"
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
+def keyword_search(query, chunks, n=FREE_MODE_CHUNKS):
+    """
+    The n chunks that best match the query's words (BM25). A document with no
+    more than n chunks is returned whole, so short price lists miss nothing.
+    """
+    import math
+    from collections import Counter
+    if len(chunks) <= n:
+        return chunks
+
+    texts = [Counter(_stem(t) for t in re.findall(r"[^\W_]+", f"{c.get('topic_name', '')} {c['text']}".lower()))
+             for c in chunks]
+    average = sum(sum(t.values()) for t in texts) / len(texts)
+    words = {_stem(t) for t in re.findall(r"[^\W_]+", query.lower()) if t not in _STOPWORDS}
+
+    scores = [0.0] * len(chunks)
+    for word in words:
+        containing = sum(1 for t in texts if word in t)
+        if not containing:
+            continue
+        rarity = math.log(1 + (len(texts) - containing + 0.5) / (containing + 0.5))
+        for i, t in enumerate(texts):
+            if word in t:
+                length = 0.25 + 0.75 * sum(t.values()) / average
+                scores[i] += rarity * t[word] * 2.2 / (t[word] + 1.2 * length)
+    best = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)[:n]
+    return [chunks[i] for i in best]
 
 
 def rerank_chunks(query, chunks, n=4, keyword_weight=0.3):
@@ -219,6 +270,7 @@ USER QUERY:
             temperature=0.3,   # Lower temperature for factual, consistent answers
             max_output_tokens=1500,
             operation="RAG Response",
+            provider=FREE_MODE_PROVIDER if is_free_mode(project_config) else None,
         )
     except LLMError as e:
         raise GenerationError(str(e)) from e
