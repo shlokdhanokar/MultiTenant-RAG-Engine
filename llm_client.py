@@ -21,7 +21,15 @@ logger = logging.getLogger(__name__)
 
 PROVIDER = os.getenv("LLM_PROVIDER", "groq").strip().lower()
 
-GROQ_CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile")
+GROQ_CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "openai/gpt-oss-120b")
+# Optional free allowance, used first. When it runs out, replies move to
+# LLM_PROVIDER (the paid one) without the customer noticing.
+FREE_PROVIDER = os.getenv("LLM_FREE_PROVIDER", "").strip().lower()
+FREE_TIMEOUT_SECONDS = 15
+# How long to stay on the paid provider after the free one fails, when it does
+# not say how long to wait.
+FREE_RETRY_SECONDS = 60
+
 GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
 
 OPENAI_CHAT_MODEL = os.getenv("OPENAI_CHAT_MODEL", "gpt-4o-mini")
@@ -47,12 +55,28 @@ CHAT_MODEL = (
     OPENAI_COMPATIBLE[PROVIDER][2] if PROVIDER in OPENAI_COMPATIBLE else GEMINI_CHAT_MODEL
 )
 
+if FREE_PROVIDER and (FREE_PROVIDER not in OPENAI_COMPATIBLE or FREE_PROVIDER == PROVIDER):
+    # Gemini is refused on purpose: Google's free tier lets people read what is
+    # sent to it and says not to submit personal or confidential information.
+    raise RuntimeError(
+        f"LLM_FREE_PROVIDER={FREE_PROVIDER!r} is not usable. Set it to groq, with a different LLM_PROVIDER."
+    )
+
+_free_resumes_at = 0.0
+
 _gemini_client = None
 _http_session_obj = None
 
 
 class LLMError(Exception):
-    """Raised when a generation or embedding call fails after retries."""
+    """
+    Raised when a generation or embedding call fails after retries.
+    `retry_after` is set when the provider said how many seconds to wait.
+    """
+
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class FunctionCall:
@@ -150,7 +174,8 @@ def _usage(model, input_tokens, output_tokens, total_tokens=None):
 # ------------------------------------------------- OpenAI-compatible (Groq, OpenAI)
 
 def _openai_compatible_call(
-    provider, system_instruction, contents, temperature, max_output_tokens, json_mode, tools, model
+    provider, system_instruction, contents, temperature, max_output_tokens, json_mode, tools, model,
+    timeout=120,
 ):
     """
     Shared path for every provider speaking the OpenAI chat-completions dialect
@@ -176,6 +201,10 @@ def _openai_compatible_call(
     }
     if max_output_tokens:
         payload["max_tokens"] = max_output_tokens
+    if "gpt-oss" in payload["model"]:
+        # These models think before answering, and the thinking counts against
+        # max_tokens; the tasks here are too simple to need much of it.
+        payload["reasoning_effort"] = "low"
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     if tools:
@@ -193,10 +222,14 @@ def _openai_compatible_call(
         f"{base_url}/chat/completions",
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         json=payload,
-        timeout=120,
+        timeout=timeout,
     )
     if not resp.ok:
-        raise LLMError(f"{provider} {resp.status_code}: {resp.text[:300]}")
+        try:
+            retry_after = float(resp.headers.get("retry-after", ""))
+        except ValueError:
+            retry_after = None
+        raise LLMError(f"{provider} {resp.status_code}: {resp.text[:300]}", retry_after)
 
     body = resp.json()
     choice = body["choices"][0]["message"]
@@ -295,6 +328,30 @@ def _gemini_call(system_instruction, contents, temperature, max_output_tokens,
     )
 
 
+# ---------------------------------------------------------------- free allowance
+
+def _try_free(operation, call_args):
+    """
+    One attempt on the free provider. Returns None when it is used up or
+    failing, and then leaves it alone until it is worth asking again, so a
+    spent allowance costs one failed call rather than one per message.
+    """
+    global _free_resumes_at
+    if not FREE_PROVIDER or time.time() < _free_resumes_at:
+        return None
+    try:
+        response, token_info = _openai_compatible_call(
+            FREE_PROVIDER, *call_args, model=None, timeout=FREE_TIMEOUT_SECONDS)
+        if not response.text and not response.function_calls:
+            raise LLMError("empty reply")
+        return response, token_info
+    except Exception as e:
+        wait = getattr(e, "retry_after", None) or FREE_RETRY_SECONDS
+        _free_resumes_at = time.time() + wait
+        logger.warning(f"{operation}: free {FREE_PROVIDER} unavailable, using {PROVIDER} for {wait:.0f}s: {e}")
+        return None
+
+
 # ---------------------------------------------------------------- public API
 
 def generate_text(
@@ -315,8 +372,17 @@ def generate_text(
     `tools` is a list of provider-neutral dicts:
         {"name": str, "description": str, "parameters": <JSON Schema object>}
 
-    Retries once on failure, then raises LLMError.
+    Uses the free provider while it has allowance (see LLM_FREE_PROVIDER), unless
+    the caller asked for a specific provider or model. Otherwise retries once on
+    failure, then raises LLMError.
     """
+    if provider is None and model is None:
+        free = _try_free(operation, (
+            system_instruction, contents, temperature, max_output_tokens, json_mode, tools))
+        if free:
+            _log_usage(operation, free[1]["model"], free[1])
+            return free
+
     active = (provider or PROVIDER).lower()
     last_error = None
 

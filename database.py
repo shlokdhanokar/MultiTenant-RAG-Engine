@@ -203,6 +203,7 @@ def save_chat_message(session_id, sender, content, token_info=None):
         "promptTokens": token_info.get("input_tokens", 0) if token_info else 0,
         "completionTokens": token_info.get("output_tokens", 0) if token_info else 0,
         "totalTokens": token_info.get("total_tokens", 0) if token_info else 0,
+        "model": token_info.get("model") if token_info else None,
         "createdAt": datetime.now(timezone.utc),
         "updatedAt": datetime.now(timezone.utc),
     }
@@ -317,8 +318,8 @@ def get_usage_summary(admin_id, project_id=None):
     """
     Aggregates token usage and estimated cost per project from stored chat
     messages (chathistories.messages already carry per-message token counts).
-    Costs are priced at the configured chat model's rate, since that's the only
-    model used for chat/RAG generation.
+    Each message is priced at the rate of the model that wrote it. Messages saved
+    before the model was recorded use the configured chat model's rate.
     """
     match_stage = {"adminId": admin_id}
     if project_id:
@@ -329,7 +330,7 @@ def get_usage_summary(admin_id, project_id=None):
         {"$unwind": "$messages"},
         {
             "$group": {
-                "_id": "$projectId",
+                "_id": {"projectId": "$projectId", "model": "$messages.model"},
                 "messageCount": {"$sum": 1},
                 "promptTokens": {"$sum": "$messages.promptTokens"},
                 "completionTokens": {"$sum": "$messages.completionTokens"},
@@ -342,18 +343,19 @@ def get_usage_summary(admin_id, project_id=None):
     from llm_client import CHAT_MODEL
     from token_logger import estimate_cost
 
-    summary = []
+    summary = {}
     for r in results:
-        cost = estimate_cost(CHAT_MODEL, r["promptTokens"], r["completionTokens"])
-        summary.append({
-            "projectId": r["_id"],
-            "messageCount": r["messageCount"],
-            "promptTokens": r["promptTokens"],
-            "completionTokens": r["completionTokens"],
-            "totalTokens": r["totalTokens"],
-            "estimatedCostUsd": round(cost, 6),
+        project = summary.setdefault(r["_id"]["projectId"], {
+            "projectId": r["_id"]["projectId"], "messageCount": 0, "promptTokens": 0,
+            "completionTokens": 0, "totalTokens": 0, "estimatedCostUsd": 0.0,
         })
-    return summary
+        for field in ("messageCount", "promptTokens", "completionTokens", "totalTokens"):
+            project[field] += r[field]
+        project["estimatedCostUsd"] += estimate_cost(
+            r["_id"].get("model") or CHAT_MODEL, r["promptTokens"], r["completionTokens"])
+    for project in summary.values():
+        project["estimatedCostUsd"] = round(project["estimatedCostUsd"], 6)
+    return list(summary.values())
 
 
 def log_api_call(log_data):

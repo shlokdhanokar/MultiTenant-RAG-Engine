@@ -12,6 +12,15 @@ Add to `.env`, then restart:
 | `ADMIN_REGISTRATION_TOKEN` | A random string. Without it anyone can register and spend your Gemini quota |
 | `APP_BASE_URL` | The server's own `https://` address, needed to send images |
 
+To use a free AI allowance first, also set `LLM_FREE_PROVIDER=groq` and
+`GROQ_API_KEY`, and keep `LLM_PROVIDER=gemini` with a key from a **paid** Google
+project. Replies move to Gemini when Groq's limit is reached and return to Groq
+when it resets. Searching documents always uses the Gemini key. Put a monthly
+spending cap on the Google project.
+
+Set `MAX_API_KEYS_LIMIT` before registering: it is the number of clients one
+admin account can have, and the default is 5.
+
 nginx must pass `/webhooks/` to the app. `terraform/deploy.sh` does this on a new
 server. On an existing one, add this beside the other `location` lines **in the
 443 server block**, then run `sudo nginx -t && sudo systemctl reload nginx`:

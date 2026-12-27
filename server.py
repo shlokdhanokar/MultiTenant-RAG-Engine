@@ -201,8 +201,10 @@ import requests
 _original_request = requests.Session.request
 
 def _outgoing_payload(url, payload):
-    # WhatsApp sends carry the customer's number and conversation.
-    return None if "graph.facebook.com" in url else redact_secrets(payload)
+    # WhatsApp and AI calls carry customers' conversations and clients' documents.
+    from llm_client import OPENAI_COMPATIBLE
+    private = ("https://graph.facebook.com/", *(base for base, _, _ in OPENAI_COMPATIBLE.values()))
+    return None if url.startswith(private) else redact_secrets(payload)
 
 def logged_request(self, method, url, **kwargs):
     start_time = time.time()

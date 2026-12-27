@@ -165,5 +165,15 @@ def test_two_projects_cannot_share_a_number(business, shop):
 
 
 def test_messages_are_not_copied_into_the_request_log(api, shop, sent):
-    deliver(api, shop.number_id, text_message("When does the shop open? code word mango"))
-    assert "mango" not in str(list(db["api_logs"].find()))
+    deliver(api, shop.number_id, text_message("When does the shop open? code word papaya"))
+    assert "papaya" not in str(list(db["api_logs"].find()))
+
+
+@pytest.mark.parametrize("url,kept", [
+    ("https://api.groq.com/openai/v1/chat/completions", False),
+    ("https://graph.facebook.com/v27.0/1/messages", False),
+    ("https://slack.com/api/chat.postMessage", True),
+])
+def test_prompts_and_replies_stay_out_of_the_outgoing_log(url, kept):
+    from server import _outgoing_payload
+    assert (_outgoing_payload(url, {"text": "private"}) is not None) == kept

@@ -128,10 +128,12 @@ def sent(monkeypatch):
 
 
 class Business:
-    def __init__(self, api, **settings):
+    def __init__(self, api, admin=None, **settings):
         self.api = api
-        r = api.post("/admin/register", json={"companyName": "T", "companyPersona": "P"}).get_json()
-        self.admin = {"apikey": r["apiKey"]}
+        if admin is None:
+            r = api.post("/admin/register", json={"companyName": "T", "companyPersona": "P"}).get_json()
+            admin = {"apikey": r["apiKey"]}
+        self.admin = admin
         body = {"projectName": "P", "projectInstruction": "Help.", "projectGuardrails": "Be polite.",
                 "buttons": [], **settings}
         r = api.post("/admin/project", json=body, headers=self.admin)
