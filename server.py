@@ -903,19 +903,23 @@ def answer_message(data, admin, project_id, project_config):
 
     # ===== STANDARD RAG FLOW =====
 
-    # 1. Turn the message into a search query in the documents' language
+    # 1. Turn the message into a search query in the documents' language, and
+    # 2. retrieve, always limited to this project's documents
     from phase2_retrieval.rag_logic import (
-        EmbeddingGenerationError, build_search_query, generate_query_embedding,
+        EmbeddingGenerationError, build_search_query, fits_whole, generate_query_embedding,
         keyword_search, rerank_chunks,
     )
     from database import get_knowledge_base_language, get_project_chunks, perform_semantic_retrieval
-    search_query = build_search_query(
-        query, get_knowledge_base_language(kb_id), chat_history, free_mode=free_mode)
-
-    # 2. Retrieval, always limited to this project's documents
     if free_mode:
-        chunks = keyword_search(search_query, get_project_chunks(kb_id))
+        chunks = get_project_chunks(kb_id)
+        # Short documents are read whole. Skipping the rewrite saves one of
+        # Groq's limited free requests on most messages.
+        if not fits_whole(chunks):
+            search_query = build_search_query(
+                query, get_knowledge_base_language(kb_id), chat_history, free_mode=True)
+            chunks = keyword_search(search_query, chunks)
     else:
+        search_query = build_search_query(query, get_knowledge_base_language(kb_id), chat_history)
         # Vector search, then hybrid re-rank
         try:
             query_embedding = generate_query_embedding(search_query)

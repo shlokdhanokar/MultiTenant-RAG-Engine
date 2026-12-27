@@ -3,12 +3,13 @@ Checks real answers end to end: search, the AI model, language and limits.
 
 Loads a document into a temporary project, asks each question through the same
 code WhatsApp uses, and deletes the project afterwards. Uses the model and
-database in .env and makes about 50 small model calls.
+database in .env and makes about 25 small model calls (more with --long).
 
 Usage:
     python eval/run_answers.py                      # the sample pump shop
     python eval/run_answers.py eval/client.json     # a client's own questions
     python eval/run_answers.py --free               # as a client on the free AI
+    python eval/run_answers.py --free --long        # the same, with a document too long to read whole
 """
 import argparse
 import io
@@ -21,7 +22,16 @@ import uuid
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
-def _load_document(server, project_id, sections):
+# Pads the document past the size that free mode reads whole, to test its search.
+FILLER = [
+    (f"Spare part {i}", f"Spare part number SP-{i:03d} is a gasket and bearing set for older pump models. "
+     f"It is kept in rack {i} and costs Rs {90 + i * 7}. Bring the old part when ordering so that staff "
+     "can match the size, the shaft diameter and the bolt pattern before you pay for the new one.")
+    for i in range(1, 31)
+]
+
+
+def _load_document(server, project_id, sections, free=False):
     import docx
     from phase1_upload.chunker import generate_semantic_chunks, group_content_by_topic
     from phase1_upload.ingest import analyze_document
@@ -32,6 +42,9 @@ def _load_document(server, project_id, sections):
         document.add_paragraph(body)
     buffer = io.BytesIO()
     document.save(buffer)
+    if free:
+        # Free mode never reads the embeddings, so it can be tested without Gemini.
+        server.generate_text_embedding = lambda text, **_: [1.0] * 1536
     layout = analyze_document(buffer.getvalue(), "eval.docx")
     chunks = generate_semantic_chunks(group_content_by_topic(layout["semantic_blocks"]))
     server.bulk_insert_chunks(
@@ -73,6 +86,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("cases", nargs="?", default=os.path.join(os.path.dirname(__file__), "answers_shop.json"))
     parser.add_argument("--free", action="store_true", help="test the free AI (Groq and keyword search)")
+    parser.add_argument("--long", action="store_true", help="add 30 unrelated sections to the document")
+    parser.add_argument("--only", help="run only the cases containing this text; separate several with |")
     args = parser.parse_args()
     with open(args.cases, encoding="utf-8") as f:
         spec = json.load(f)
@@ -83,10 +98,15 @@ def main():
     project_id = f"eval-{uuid.uuid4()}"
     db["adminprojects"].insert_one({"projectId": project_id, "adminId": "eval", "buttons": [],
                                      "aiMode": "free" if args.free else "standard", **spec["project"]})
-    failures, seconds = 0, []
+    failures, seconds, usage = 0, [], []
     cases = [{**c, "turns": [c["query"]]} for c in spec["cases"]] + spec.get("conversations", [])
+    if args.only:
+        cases = [c for c in cases if any(o in " > ".join(c["turns"]) for o in args.only.split("|"))]
     try:
-        _wait_until_indexed(project_id, _load_document(server, project_id, spec["document"]))
+        sections = spec["document"] + (FILLER if args.long else [])
+        count = _load_document(server, project_id, sections, args.free)
+        if not args.free:
+            _wait_until_indexed(project_id, count)
         for number, case in enumerate(cases):
             for turn in case["turns"]:
                 start = time.perf_counter()

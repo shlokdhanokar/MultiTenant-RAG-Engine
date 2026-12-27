@@ -3,7 +3,7 @@ import uuid
 import pytest
 
 import llm_client
-from phase2_retrieval.rag_logic import keyword_search
+from phase2_retrieval.rag_logic import keyword_search, split_answer_tag
 from test_whatsapp import CUSTOMER, STAFF, deliver, text_message
 
 
@@ -48,6 +48,11 @@ def test_used_up_free_limit_reaches_the_team(free_shop, llm, sent):
     assert [m["to"] for m in sent] == [STAFF, CUSTOMER]
 
 
+def test_a_short_document_takes_one_request_per_reply(free_shop, llm):
+    free_shop.chat("Dukaan kab khulti hai?")
+    assert llm.operations() == ["RAG Response"]
+
+
 def test_free_mode_reads_only_its_own_documents(free_shop, business, llm):
     other = business()
     other.upload("other.docx", "The shop opens at ten and the code is guava")
@@ -78,6 +83,17 @@ def test_keyword_search_finds_the_right_part_of_a_long_document():
     assert keyword_search("warranties on a submersible pump", chunks)[0] is chunks[17]
     assert keyword_search("installation cost", chunks)[0] is chunks[23]
     assert len(keyword_search("anything", chunks)) == 6
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("[ANSWERED] Rs 850.", ("Rs 850.", True)),
+    ("[ANSWERED] Rs 850. [UNANSWERED] (No more details)", ("Rs 850.", True)),
+    ("[UNANSWERED] I don't have that.", ("I don't have that.", False)),
+    ("Rs 850. [UNANSWERED] I don't know about delivery.", ("Rs 850.  I don't know about delivery.", False)),
+    ("Hello!", ("Hello!", True)),
+])
+def test_reads_whether_the_question_was_answered(raw, expected):
+    assert split_answer_tag(raw) == expected
 
 
 @pytest.mark.parametrize("retry_after,calls", [(5, 2), (9000, 1)])

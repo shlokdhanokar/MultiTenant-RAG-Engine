@@ -31,14 +31,25 @@ _HINGLISH_STRONG = set("""
     rahe rahi liye abhi aaj lekin kyunki toh aur accha acha achha theek thik
     bahut bohot bahot haan khula khuli khulta khulte dikhao dikhaiye bhejo
     bhejiye dijiye kijiye dedo lagega lagta lagte padega zyada thoda thodi
+    chalega chalegi chalta ayega aayega aayegi jayega jayegi jaega karega karenge
+    denge dega degi lenge rehta rehti rehte dukaan
     pehle uska uski iska iski unka apna apni apne yeh woh kuch kaafi
 """.split())
 
 # Short or ambiguous with English words, names or products; two are needed.
 _HINGLISH_WEAK = set("""
     ka ki ke ko se mein mere bata ho hu hun tha thi na ji ek din kal paisa paise
-    rupaye dukaan dukan daam kam log ghar wo ye sab koi bhai bhaiya yaar bas
+    rupaye dukan daam kam log ghar wo ye sab koi bhai bhaiya yaar bas
     namaste namaskar shukriya dhanyavad kripya bhi par mil bhej hua hui
+""".split())
+
+# Telugu typed in English letters, common in Hyderabad. One is enough.
+_TENGLISH = set("""
+    entha enta unda undha undi undhi untundi untunda unnaya unnayi unnaru vunda
+    kavali kaavali ekkada eppudu ela enduku evaru cheppandi chepandi chestara
+    chesthara chestaru istara isthara ivvandi meeru meeku meedi memu maaku naaku
+    ledu ledha kudurutunda avutunda avuthundi ayyindi vastunda vasthunda
+    dorukutunda dorukuthunda teesukuntara teriche terustaru
 """.split())
 
 
@@ -71,11 +82,17 @@ def is_hinglish(text):
     return bool(words & _HINGLISH_STRONG) or len(words & _HINGLISH_WEAK) >= 2
 
 
+def is_tenglish(text):
+    return bool(set(re.findall(r"[a-z]+", (text or "").lower())) & _TENGLISH)
+
+
 def detect_message_language(text):
-    """'English', 'Hinglish', 'Hindi', 'Telugu', ... for a customer message."""
+    """'English', 'Hinglish', 'Tenglish', 'Hindi', 'Telugu', ... for a customer message."""
     script_language = _dominant_script_language(text or "")
     if script_language:
         return script_language
+    if is_tenglish(text):
+        return "Tenglish"
     return "Hinglish" if is_hinglish(text) else "English"
 
 
