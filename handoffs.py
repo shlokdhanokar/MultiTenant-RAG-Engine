@@ -61,7 +61,8 @@ def list_handoffs(project_id, status="open", limit=100):
     result = []
     for r in rows:
         r["handoffId"] = str(r.pop("_id"))
-        r["createdAt"] = r["createdAt"].isoformat()
+        # Stored as UTC; without the offset a browser would read it as local time.
+        r["createdAt"] = r["createdAt"].replace(tzinfo=timezone.utc).isoformat()
         result.append(r)
     return result
 

@@ -7,59 +7,13 @@ import hashlib
 import hmac
 import mimetypes
 from datetime import datetime, timezone
-from functools import wraps
 from flask import Flask, request, jsonify, abort, Response
 from werkzeug.exceptions import HTTPException
 import logging
 
 logger = logging.getLogger(__name__)
 
-# ===== MIDDLEWARE DECORATORS =====
-
-def admin_key_required(f):
-    """Middleware to require Master API Key (apikey) in headers."""
-    @wraps(f)
-    def decorated_function(*args, **kwargs):
-        from database import verify_master_key
-        api_key = request.headers.get("apikey")
-        if not api_key:
-            abort(401, description="Missing apikey header (Master Key required)")
-        
-        admin = verify_master_key(api_key)
-        if not admin:
-            abort(401, description="Invalid Master API Key")
-        
-        request.admin_id = admin.get("adminId")
-        # Pass the admin object to the route
-        return f(admin, *args, **kwargs)
-    return decorated_function
-
-def project_key_required(f):
-    """Middleware to require Project API Key (x-apikey) in headers."""
-    @wraps(f)
-    def decorated_function(*args, **kwargs):
-        from database import db
-        import hashlib
-        x_api_key = request.headers.get("x-apikey")
-        if not x_api_key:
-            abort(401, description="Missing x-apikey header")
-        
-        hashed_key = hashlib.sha256(x_api_key.encode()).hexdigest()
-        
-        # Find the admin who owns this key AND identify the specific project
-        admin = db["admindetails"].find_one({"projectKeys.hashedKey": hashed_key})
-        if not admin:
-            abort(401, description="Invalid or unauthorized Project API Key")
-        
-        # Extract the specific projectId linked to this key
-        project_id = next((pk["projectId"] for pk in admin["projectKeys"] if pk["hashedKey"] == hashed_key), None)
-        
-        request.admin_id = admin.get("adminId")
-        request.project_id = project_id
-
-        # Pass admin and project_id to the route
-        return f(admin, project_id, *args, **kwargs)
-    return decorated_function
+from auth import admin_key_required, owned_project, project_key_required
 from pymongo import MongoClient
 from gridfs import GridFS
 from dotenv import load_dotenv
@@ -366,6 +320,11 @@ def upload_document(admin, project_id):
     document that had a different name, send its documentId as the form field
     `replaces`.
     """
+    return ingest_upload(project_id, admin["adminId"])
+
+
+def ingest_upload(project_id, admin_id):
+    """Stores the file in the current request as a document of this project."""
     from documents import delete_document, find_document_ids, list_documents
     from phase1_upload.ingest import analyze_document, get_extension, UnsupportedFileTypeError, SUPPORTED_EXTENSIONS
 
@@ -387,7 +346,6 @@ def upload_document(admin, project_id):
         replaced_ids.add(replaces)
 
     file_bytes = file.read()
-    admin_id = admin["adminId"]
 
     # Increment file upload count for the admin
     db["admindetails"].update_one(
@@ -692,16 +650,6 @@ def create_project(admin_doc):
     }), 201
 
 
-def _owned_project(admin_doc, project_id):
-    """The project if this admin owns it, else 404 (without saying it exists)."""
-    project = db["adminprojects"].find_one(
-        {"projectId": project_id, "adminId": admin_doc["adminId"]}
-    )
-    if not project:
-        abort(404, description="Project not found")
-    return project
-
-
 @app.route('/admin/project/<project_id>', methods=['GET', 'PATCH'])
 @admin_key_required
 def project_settings(admin_doc, project_id):
@@ -712,7 +660,7 @@ def project_settings(admin_doc, project_id):
     from plan_limits import replies_used
     from project_settings import parse_settings, public_view
 
-    project = _owned_project(admin_doc, project_id)
+    project = owned_project(admin_doc, project_id)
     if request.method == 'PATCH':
         try:
             changes = parse_settings(request.json or {}, project_id)
@@ -722,7 +670,7 @@ def project_settings(admin_doc, project_id):
             abort(400, description="No known settings in the request")
         changes["updatedAt"] = datetime.now(timezone.utc)
         db["adminprojects"].update_one({"projectId": project_id}, {"$set": changes})
-        project = _owned_project(admin_doc, project_id)
+        project = owned_project(admin_doc, project_id)
     return jsonify({"project": public_view(project), "repliesThisMonth": replies_used(project_id)})
 
 
@@ -731,7 +679,7 @@ def project_settings(admin_doc, project_id):
 def project_handoffs(admin_doc, project_id):
     """Questions passed to staff. ?status=closed shows the handled ones."""
     from handoffs import list_handoffs
-    _owned_project(admin_doc, project_id)
+    owned_project(admin_doc, project_id)
     return jsonify({"handoffs": list_handoffs(project_id, request.args.get("status", "open"))})
 
 
@@ -739,7 +687,7 @@ def project_handoffs(admin_doc, project_id):
 @admin_key_required
 def close_project_handoff(admin_doc, project_id, handoff_id):
     from handoffs import close_handoff
-    _owned_project(admin_doc, project_id)
+    owned_project(admin_doc, project_id)
     if not close_handoff(project_id, handoff_id):
         abort(404, description="Handoff not found")
     return jsonify({"status": "closed"})
@@ -836,7 +784,7 @@ def core_chat_logic(data, admin, project_id):
 
     reservation = reserve_reply(project_config)
     try:
-        result = _answer_message(data, admin, project_id, project_config)
+        result = answer_message(data, admin, project_id, project_config)
     except Exception:
         release_reply(reservation)
         raise
@@ -845,7 +793,8 @@ def core_chat_logic(data, admin, project_id):
     return result
 
 
-def _answer_message(data, admin, project_id, project_config):
+def answer_message(data, admin, project_id, project_config):
+    """Answers without checking or counting against the plan."""
     query = data['query']
     phone = data.get('phone')
     raw_user_id = data.get('user_id') or phone
@@ -886,7 +835,7 @@ def _answer_message(data, admin, project_id, project_config):
     logger.info(f"  [SESSION] sessionId: {session_id}, userId: {user_id}")
 
     # Create or find the session
-    session_obj = get_or_create_session(session_id, user_id, admin_id, project_id)
+    session_obj = get_or_create_session(session_id, user_id, admin_id, project_id, customer=phone)
 
     # Decision Layer: Check if session is expired (>24 hours since last activity)
     from database import is_session_expired
@@ -1130,7 +1079,7 @@ def connect_apikey(admin_doc):
     data = request.json
     if not data or 'serviceId' not in data or 'projectId' not in data or 'apiKey' not in data:
         abort(400, description="Missing fields: serviceId, projectId, apiKey")
-    _owned_project(admin_doc, data["projectId"])
+    owned_project(admin_doc, data["projectId"])
 
     allowed = admin_doc.get("allowedIntegrations", None)
     if allowed is not None and data["serviceId"] not in allowed:
@@ -1157,7 +1106,7 @@ def oauth_initiate(admin_doc):
     data = request.json
     if not data or 'serviceId' not in data or 'projectId' not in data:
         abort(400, description="Missing fields: serviceId, projectId")
-    _owned_project(admin_doc, data["projectId"])
+    owned_project(admin_doc, data["projectId"])
 
     allowed = admin_doc.get("allowedIntegrations", None)
     if allowed is not None and data["serviceId"] not in allowed:
@@ -1236,6 +1185,10 @@ app.register_blueprint(demo_bp)
 # ===== WHATSAPP =====
 from whatsapp import whatsapp_bp
 app.register_blueprint(whatsapp_bp)
+
+# ===== OWNER'S DASHBOARD =====
+from dashboard import dashboard_bp
+app.register_blueprint(dashboard_bp)
 
 
 if __name__ == "__main__":

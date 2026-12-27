@@ -126,7 +126,7 @@ def perform_semantic_retrieval(query_embedding, knowledge_base_id, n=4, candidat
     ]
     return list(chunks_collection.aggregate(pipeline))
 
-def get_or_create_session(session_id, user_id, admin_id, project_id):
+def get_or_create_session(session_id, user_id, admin_id, project_id, customer=None):
     """
     User-persistent session management with session/user linkage validation.
     Raises ValueError if session exists but belongs to a different project or userId.
@@ -151,6 +151,7 @@ def get_or_create_session(session_id, user_id, admin_id, project_id):
         "userId": user_id,
         "adminId": admin_id,
         "projectId": project_id,
+        "customer": customer,
         "messages": [],
         "createdAt": datetime.now(timezone.utc),
         "updatedAt": datetime.now(timezone.utc),

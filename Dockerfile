@@ -17,7 +17,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # means a new module has to be added here, or the image fails at import.
 COPY server.py demo_api.py database.py config.py token_logger.py \
      seed_registry.py llm_client.py logging_config.py rate_limit.py \
-     whatsapp.py handoffs.py documents.py plan_limits.py project_settings.py ./
+     whatsapp.py handoffs.py documents.py plan_limits.py project_settings.py \
+     auth.py dashboard.py ./
+COPY dashboard_ui/ ./dashboard_ui/
 COPY phase1_upload/ ./phase1_upload/
 COPY phase2_retrieval/ ./phase2_retrieval/
 COPY phase3_formatting/ ./phase3_formatting/

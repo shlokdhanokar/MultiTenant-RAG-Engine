@@ -75,6 +75,12 @@ def parse_settings(data, project_id=None):
             if wa.get("accessToken"):
                 from phase4_integrations.crypto import encrypt_credential
                 out["whatsapp"]["accessTokenEncrypted"] = encrypt_credential(str(wa["accessToken"]))
+            else:
+                # Saving the same number without retyping its token keeps the token.
+                current = db["adminprojects"].find_one({"projectId": project_id}) or {}
+                current = current.get("whatsapp") or {}
+                if current.get("phoneNumberId") == number_id and "accessTokenEncrypted" in current:
+                    out["whatsapp"]["accessTokenEncrypted"] = current["accessTokenEncrypted"]
     return out
 
 

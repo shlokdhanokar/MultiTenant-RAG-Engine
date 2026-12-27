@@ -35,6 +35,13 @@ the **messages** field.
 
 ## 2. For each client
 
+The easy way is the dashboard at `https://<server>/admin/dashboard`. Sign in with
+the admin `apiKey` from registering (first command below). There you can add
+clients, upload documents, try questions, connect WhatsApp, start trials, pause
+replies, and see chats and questions waiting for staff.
+
+The same things from the command line:
+
 ```bash
 BASE=https://<server>
 
